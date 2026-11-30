@@ -54,6 +54,10 @@ fileAssociations:
     name: HTML Document
     role: Viewer
     rank: Default
+  - ext: svg
+    name: SVG Image
+    role: Viewer
+    rank: Alternate
 win:
   executableName: mira
 nsis:
