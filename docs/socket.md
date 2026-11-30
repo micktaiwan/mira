@@ -124,7 +124,7 @@ commands that can take an explicit target id should be preferred:
   comes forward. Without it Mira raises its last-focused window, so with several open
   the app kept coming back on the same one whatever the caller meant.
 - A tab can be **asleep** (in the strip but not loaded — lazy-load / discarded).
-  Page-bound commands fail on it (`tab is asleep: <id>`); `select-tab` wakes it.
+  Page-bound commands fail on it (`tab is asleep: <id>`); `reload` with `tabId` wakes it without raising the window (`select-tab` also wakes, but steals focus).
   `navigate {tabId}` is the exception: it points an asleep tab at the destination and
   wakes it there, so the tab performs the requested load and no other.
 
