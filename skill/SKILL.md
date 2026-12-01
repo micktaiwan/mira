@@ -318,6 +318,10 @@ when it is not — and that second case does not read as "too early", it reads a
 not exist", two hundred milliseconds before it appears. It returns the time actually waited, and on
 timeout it says what it was looking for and for how long.
 
+**A long `sleep N` before a `mira exec` is refused by the Claude Code harness** (`Blocked: sleep 25 followed by…`), and chaining shorter sleeps is refused too. Use `mira wait --text/--selector … --timeout <ms>`; for a condition `wait` cannot express, an `until <check>; do sleep 2; done` loop with a counter cap, or `Monitor`.
+
+**`mira wait --gone` succeeds at once (1-2 ms) on a target that was never on the page**, so it proves nothing about a spinner you were too early or too late to see. Wait for the target to appear first (or for the final text), then `--gone`. Likewise `mira console --level` takes the full word (`verbose|info|warning|error`), not `e`.
+
 **`--url` matches anywhere in the address, query string included.** A login page carries the site it
 will return to (`?redirect_url=https://app.example.com/…`), so `mira wait --url example.com` holds
 on the identity provider's page, one millisecond in. To wait for the tab to be back ON a site, use
