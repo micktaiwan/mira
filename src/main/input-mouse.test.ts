@@ -139,7 +139,15 @@ describe('clickTargetScript', () => {
 
   it('prefers an element whose whole text is the needle over one that only contains it', () => {
     const js = clickTargetScript({ kind: 'text', value: 'Add' }, { nth: 1, scroll: false })
-    expect(js).toContain('el.innerText.trim() === needle.trim()')
+    expect(js).toContain('.trim() === needle.trim()')
+  })
+
+  it('matches an input submit/button/reset by its value, which innerText does not carry', () => {
+    // A Microsoft sign-in "Sign in" is <input type=submit value="Sign in">: no innerText.
+    const js = clickTargetScript({ kind: 'text', value: 'Sign in' }, { nth: 1, scroll: false })
+    expect(js).toContain("el.tagName === 'INPUT'")
+    expect(js).toContain('submit|button|reset')
+    expect(js).toContain('el.value')
   })
 
   it('checks visibility, viewport bounds and what actually sits at the point', () => {

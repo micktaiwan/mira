@@ -155,6 +155,8 @@ The reason: one more window per session multiplies windows for nothing.
 
 - **Several profiles open and no `--profile` on the first call: refused**, never guessed (same
   rule as below). A session that already has a window in two profiles must name one too.
+- **`--profile <label>` is a substring match: two profiles whose labels share a word make it ambiguous and refused.** Use the id prefix from `mira profiles` (the first profile's id can be the literal `default`).
+- **`mira open -b --profile <p>` on a profile window with zero tabs is refused with "window has no active tab"** (typical right after `open-profile` on a closed profile). Create the tab with the socket instead: `mira call new-tab --window <window id> --params '{"url":"…","background":true}'`.
 - **`mira tabs` and `mira use` stay on the user's window**: they are how you find the page the
   user has open. To act on it, pass `--tab <id>` on every command. To list your OWN session
   window, `mira tabs --session` (fails if the session has no window yet; never opens one).
@@ -570,6 +572,7 @@ before concluding.
   the re-render, so it still prints `false`; check `[role=menuitem]` after a second).
 - **A header button of a widget (assistant, chat, support panel) that `mira click` reports as clicked but that opens no panel, in a `-b` tab, is not proof the panel does not exist.** Before concluding it is missing, redo the click in a hidden tab of the user's own window (§ "What to do when input is dropped", step 2) and re-read the page text.
 - **`click` takes one target: `--selector` plus `--text` is refused**, and `--text` alone can land on a heading that carries the same words as the button (a confirm dialog titled "Delete App" with a "Delete App" button). Use `mira snap` and click the ref, or `--selector 'button'` with `--nth n`.
+- **`click --text` also matches an `<input type=submit|button|reset>` by its `value`.** Older builds answered `no match` on such a button (a login "Sign in" submit); on those, use `--selector 'input[type=submit]'`.
 - **`click --text` reads visible text only.** An icon-only button carries its name in `aria-label`
   or `title`, so `click --text 'Toggle comments'` answers `no match` while the control sits right
   there: use `click --selector "button[aria-label='Toggle comments']"`. `snap` lists such a button
@@ -596,7 +599,8 @@ before concluding.
 - Every request without a `tabId` binds to the focused window **at call time**: flaky with several
   windows, prefer an explicit `tabId`. Also true of `nav`/`open`: with no pinned tab (and no session
   window), they target the focused window.
-- **An `exec` sent right after a click that navigates can hit a page with no body** (`TypeError: Cannot read properties of null (reading 'innerText')` on `document.body.innerText`): the old document is gone and the new one has not parsed yet. The click went through, so do not redo it. Run `mira wait --selector body` (or `--host <site>` / `--text <expected>`) before the read, never a blind `sleep`. The same crash follows `nav` + `wait --host`: a site that redirects through an identity provider on the same registrable domain (`example.com` → `login.example.com`) satisfies `--host` on the first hop, then the document is replaced. Chain `wait --host <site>` with `wait --selector body` (or `--text <something only the final page has>`) before the first `exec`.
+- **An `exec` sent right after a click that navigates can hit a page with no body** (`TypeError: Cannot read properties of null (reading 'innerText')` on `document.body.innerText`): the old document is gone and the new one has not parsed yet. The click went through, so do not redo it. Run `mira wait --selector body` (or `--host <site>` / `--text <expected>`) before the read (`body` and `html` skip the non-zero-box check, so this also works in a `-b` tab; any other selector still needs a box and times out there), never a blind `sleep`. The same crash follows `nav` + `wait --host`: a site that redirects through an identity provider on the same registrable domain (`example.com` → `login.example.com`) satisfies `--host` on the first hop, then the document is replaced. Chain `wait --host <site>` with `wait --selector body` (or `--text <something only the final page has>`) before the first `exec`.
+- **A single-page app that ignores `mira nav` and in-page clicks** (`nav` answers `ok:true`, the URL stays on the same sub-page, `click --text` on the menu does nothing, even `location.assign` times out on `wait --url`) is stuck: stop retrying, `mira close-tab` it and `mira open <url> -b --profile "<label>"` a fresh tab on the target URL.
 - **`mira wait` is a condition, not a delay**: `mira wait 3` is refused (`wait needs --selector, --text, --url or --host`), and with `>/dev/null 2>&1` that refusal vanishes, so the next `exec` runs on a half-rendered page. After a `reload`/`nav` on a SPA, `body` exists long before the content: `mira wait --selector <the element you are about to read> --timeout 15000` (e.g. `textarea` for a form), then `exec`. A script that parses the result and indexes into it should check the count first.
 - **`exec` has a 5000ms `executeJavaScript` ceiling**: an expression that returns a `Promise` waiting that long or longer (`await new Promise(r => setTimeout(r, 5000))`) fails with `executeJavaScript timed out after 5000ms`, whatever the delay. Never wait inside `exec`: wait in the shell, or use `mira wait --selector/--text --timeout <ms>`, then run a synchronous `exec` that reads the result.
 - On a Chromium error page `location.href` is the whole `data:text/html,…` URL, encoded and very long: read `document.location.protocol` or `mira tabs` (url column) instead, and `mira reload --tab <id>` retries the failed url.
@@ -650,7 +654,7 @@ before concluding.
   SPAs), but not everywhere. Seen on an e-mail field that turns addresses into tags: the
   text was in the DOM value, the form had not seen it and its submit button stayed disabled, while
   `mira type` followed by `mira press ,` produced the tags. So after an `execCommand`, read the
-  form's state (button enabled, tag present), not the field's value. ⚠️ **Setting `input.value` directly does not work** on a
+  form's state (button enabled, tag present), not the field's value. **A submit button that stays disabled after an `execCommand` on a web-component textarea needs one real keystroke**: `mira click` the field, then `mira press Space` and `mira press Backspace` (the text is unchanged, the form now sees input and enables the button). ⚠️ **Setting `input.value` directly does not work** on a
   React field, even through the native `HTMLInputElement.prototype` setter followed by a
   `dispatchEvent('input')`: the value is rewritten on the next render and the field comes out
   empty, with no error. To replace the content rather than append, `t.select()` before inserting.
@@ -658,7 +662,7 @@ before concluding.
   first, not to retry. ⚠️ **In a cross-origin iframe, `execCommand` stays `false` even after the
   click** when `mira exec` runs in the top document. Seen on a login provider's 2FA modal. On a
   build with frames: `mira snap --frame <f>` then `mira type <ref> <text> --frame <f>`. Otherwise: `mira shot`, read the
-  coordinates, `mira click --at <x,y>` (screenshot pixels), then `mira type --focused <text>`: it
+  coordinates, `mira click --at <x,y>` (screenshot pixels), then `mira type --focused <text> --tab <id>` (`--tab` is required there too: without it a session with windows in several profiles refuses with `name one with --profile`): it
   replaces the content of whatever field has focus, iframe included, in one call. (Mira builds
   before 2026-10-20 lack `--focused`: one `mira press <char>` per character there.) ⚠️ `mira exec` times out at 5 seconds, so a huge text is still pushed in
   chunks (see the upload recipe above).

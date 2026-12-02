@@ -169,7 +169,9 @@ export function clickTargetScript(
       ? `Array.from(document.querySelectorAll(${v}))`
       : `(() => {
           const needle = ${v}
+          // An <input type=submit|button|reset> shows its label through value, not innerText.
           const all = Array.from(document.querySelectorAll('body *')).filter((el) => {
+            if (el.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(el.type)) return (el.value || '').includes(needle)
             const t = el.innerText
             return typeof t === 'string' && t.includes(needle)
           })
@@ -177,7 +179,7 @@ export function clickTargetScript(
           const deepest = all.filter((el) => !all.some((other) => other !== el && el.contains(other)))
           // An element whose whole text IS the needle beats one that merely contains it:
           // --text 'Add' must hit the "Add" button, not an earlier "Add verification".
-          const exact = deepest.filter((el) => el.innerText.trim() === needle.trim())
+          const exact = deepest.filter((el) => (el.tagName === 'INPUT' ? el.value || '' : el.innerText).trim() === needle.trim())
           return exact.length > 0 ? exact : deepest
         })()`
   return `(() => {

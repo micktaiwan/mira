@@ -104,6 +104,22 @@ describe('waitProbeScript', () => {
     ).toBe(false)
   })
 
+  it('treats body and html as present even with a zero box (background tab)', () => {
+    const run = (sel: string, box: { width: number; height: number }): unknown => {
+      const body = { getBoundingClientRect: () => box }
+      const doc = {
+        body,
+        documentElement: { getBoundingClientRect: () => box },
+        querySelector: (q: string) =>
+          q === 'body' ? body : q === 'div' ? { getBoundingClientRect: () => box } : null
+      }
+      return new Function('document', `return ${waitProbeScript(cond({ value: sel }))}`)(doc)
+    }
+    expect(run('body', { width: 0, height: 0 })).toBe(true)
+    expect(run('div', { width: 0, height: 0 })).toBe(false)
+    expect(run('div', { width: 5, height: 5 })).toBe(true)
+  })
+
   it('negates the whole condition for gone', () => {
     expect(waitProbeScript(cond({ kind: 'url', value: '/x', gone: true }))).toMatch(/^!\(/)
   })

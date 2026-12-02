@@ -89,7 +89,10 @@ export function waitProbeScript(condition: WaitCondition): string {
     // Present is not enough: an element can be in the DOM with a zero box (a
     // dialog still animating in, a `display:none` template). Clicking it would
     // fail, so it does not count as "there yet".
-    holds = `(() => { const el = document.querySelector(${v}); if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 })()`
+    // <body>/<html> are exempt: a background tab has no layout, so their box is
+    // zero even once the document is parsed, and `wait --selector body` is the
+    // documented "the new document is there" check.
+    holds = `(() => { const el = document.querySelector(${v}); if (!el) return false; if (el === document.body || el === document.documentElement) return true; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 })()`
   } else if (condition.kind === 'text') {
     // innerText, not textContent: it is the RENDERED text, so hidden nodes and
     // <script> bodies do not count as the text being on screen.
