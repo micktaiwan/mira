@@ -584,6 +584,7 @@ before concluding.
 - **A password input in a third-party UI can read as bullets** (`•••`) until its reveal toggle
   (`[aria-label^="Show or hide password"]`) is clicked: `input.value` then holds the mask, not the
   secret, so a hash or a comparison of it is wrong without any error. Reveal first, read, re-hide.
+- **A login page can hold several forms with an email input** (sign in plus "create a password" or "forgot password"), so `document.querySelector('input[type=email]')` returns the first one in the DOM, which may be the wrong form: the script reports success, the right form stays empty and its submit button stays disabled. Before scripting a fill, list the candidates (`[...document.querySelectorAll('input')].map(i => [i.type, i.id, i.closest('form')?.id])`) and target the field by id, or scope the lookup to the form that holds the password input (`pwd.closest('form').querySelector('input[type=email],input[type=text]')`). Check the submit button's `disabled` state afterwards instead of trusting a `clicked` return.
 - **A disabled button says why in a tooltip, and there is no hover verb.** When an action is greyed
   out, the reason hangs on its tooltip trigger (Base UI marks it `[data-base-ui-tooltip-trigger]`) and
   never shows up in the page text. Fire the
