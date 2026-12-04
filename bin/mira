@@ -423,7 +423,10 @@ function report(res, { json, pretty } = {}) {
   }
   if (!res.ok && /^unknown tab:/.test(String(res.error ?? ''))) {
     // Stale id: the tab was closed (or lives in a profile/window not reachable). Say what to do.
-    process.stderr.write('hint: that tab no longer exists; run `mira tabs` (or `mira tabs --profile <p>`) to get the current id, then pass it with --tab. If no listed tab matches the page, it was closed: `mira open <url>` and use the new id.\n')
+    const badId = String(res.error).replace(/^unknown tab:\s*/, '').trim()
+    if (badId.length > 0 && badId.length < 36) {
+      process.stderr.write(`hint: "${badId}" is a prefix, not a full id: --tab takes the whole uuid exactly as \`mira tabs\` prints it (prefixes are not resolved). Copy the full id from that listing.\n`)
+    } else process.stderr.write('hint: that tab no longer exists; run `mira tabs` (or `mira tabs --profile <p>`) to get the current id, then pass it with --tab. If no listed tab matches the page, it was closed: `mira open <url>` and use the new id.\n')
   }
   if (!res.ok && /capture came back empty|Unable to capture screenshot|UnknownVizError/.test(String(res.error ?? ''))) {
     // A tab that is not the active one of its window (every `open -b` tab) has no layout: it cannot be captured,

@@ -163,7 +163,7 @@ function refPreamble(ref: number, op: SnapshotOp): string {
   const c = window.__jevFast;
   if (!c || !c.last) return { ok: false, reason: 'no snapshot of this page (never taken, or the page navigated): run snapshot first' };
   const ops = c.last.ops[ref];
-  if (!ops) return { ok: false, reason: 'ref ' + ref + ' is not in the last snapshot' };
+  if (!ops) return { ok: false, reason: 'ref ' + ref + ' is not in the last snapshot (the page may have changed, e.g. a submitted form): run snapshot again and use its refs' };
   if (!ops.includes(${JSON.stringify(JEV_KIND[op])})) return { ok: false, reason: 'ref ' + ref + ' cannot be ${VERB[op]}' };
   const e = c.nodes.get(ref);
   if (!e || JSON.stringify(c.pageKey()) !== c.last.page_key || JSON.stringify(c.guard(e)) !== c.last.guards[ref]) {

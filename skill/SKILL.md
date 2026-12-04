@@ -40,9 +40,11 @@ effect and no process launched. It is the living source; what follows is only th
 
 ```bash
 mira tabs                              # tabs (id / ages / title / url); * = active, z = asleep, ♪ = sound
+                                       # --tab takes the FULL uuid; an 8-char prefix is refused with `unknown tab`
 mira tabs --window <id>                # ANOTHER window's strip (ids from `mira windows`)
 mira tabs --all                        # every open window, one section each; plain `mira tabs` shows ONE window, so a tab in another profile looks missing
 mira tabs --profile personal           # the user's window of that profile (label or id prefix)
+                                       # --profile and --window are mutually exclusive ("pass --window or --profile, not both"): to pick one window of a multi-window profile, use --window alone
 mira tabs --session                    # YOUR session window's strip (never opens one; --profile if several)
 mira tabs --profile personal --ids     # bare ids, one per line, active first: `ANCHOR=$(mira tabs --profile personal --ids | head -1)`
                                        # a profile with SEVERAL windows is refused (rc=2, "pick one with --window", ids listed on stderr): $ANCHOR is then
@@ -243,9 +245,10 @@ to read, no selector to guess, and the click and the typing are real (CDP) like 
 
 **Snap again after every action.** A numbered action is refused (`the page changed since the
 snapshot: take a new one`) as soon as the page moved since the snap, and your own previous action
-counts: after `type`, the field's value changed, so the next `click` needs a fresh snap. This is
+counts: after `type`, the field's value changed, so the next `click` or `type` (two fields in a row) needs a fresh snap. This is
 on purpose: it stops a click from landing on whatever replaced the element you read. In a
-`mira batch`, write it as `snap` / `type 1 London` / `snap` / `click 4`.
+`mira batch`, write it as `snap` / `type 1 London` / `snap` / `type 2 Paris` / `snap` / `click 4`. Refs stay stable
+across snaps of an unchanged layout, so re-snapping does not renumber the fields.
 
 **A page with a live countdown or clock (an OTP form's "4:57") invalidates every snap within a
 second**: the ticking text sits in the form context the guard compares. Separate `mira snap` and
