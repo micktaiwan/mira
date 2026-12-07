@@ -4,6 +4,7 @@ import {
   resolveScreenshotPath,
   screenshotFileName,
   clampCaptureSize,
+  pngDimensions,
   MAX_CAPTURE_PX,
   isSurfaceNotReady,
   captureWhenPainted
@@ -190,5 +191,20 @@ describe('captureWhenPainted', () => {
       )
     ).rejects.toThrow('no active tab')
     expect(n).toBe(1)
+  })
+})
+
+describe('pngDimensions', () => {
+  it('reads the pixel size from the IHDR chunk', () => {
+    const png = new Uint8Array(24)
+    png.set([0x89, 0x50, 0x4e, 0x47], 0)
+    const view = new DataView(png.buffer)
+    view.setUint32(16, 1440)
+    view.setUint32(20, 4620)
+    expect(pngDimensions(png)).toEqual({ width: 1440, height: 4620 })
+  })
+
+  it('returns null for something that is not a PNG', () => {
+    expect(pngDimensions(new Uint8Array(30))).toBeNull()
   })
 })

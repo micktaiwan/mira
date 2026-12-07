@@ -458,6 +458,7 @@ strip, and `mira tabs --profile <p>` does both in one call. Raw socket, on a Mir
 the only way to check a rendering the DOM does not describe — a canvas, a 3D scene, a layout that
 collapses.
 
+- `WxH` is the PNG's own pixel size (on a Retina display, devicePixelRatio times the page's CSS size). Crop with those numbers; if unsure, `file <png>` or `sips -g pixelWidth -g pixelHeight <png>` gives the truth. Python's PIL is not installed on this kind of machine: `sips -c <h> <w> --cropOffset <y> <x>` crops without it.
 - Without a path, the file goes to `userData/screenshots/shot-<timestamp>.png` and the CLI says
   where.
 - A background tab (`-b`) can answer `Unable to capture screenshot`, `capture came back empty` or `UnknownVizError` ; the same missing layout makes `snap` come back empty and `wait --text` time out on text that sits in the app's rendered chrome (a sidebar, a menu). Run `mira call activate-tab --params '{"id":"<tab>"}'` on the tab (it must be in your own session window), then retry; or open the page in a session

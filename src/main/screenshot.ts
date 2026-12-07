@@ -114,6 +114,17 @@ export function clampCaptureSize(size: { width: number; height: number }): {
   return { width, height, clamped: width < size.width || height < size.height }
 }
 
+/** Pixel size of a PNG, read from its IHDR chunk (bytes 16-23). Pure. The size a
+ * capture reports must be the file's, not the CSS size it was asked for: on a
+ * Retina display the file is devicePixelRatio times larger, and a caller that
+ * crops by the reported size crops the wrong region. Null when it is no PNG. */
+export function pngDimensions(png: Uint8Array): { width: number; height: number } | null {
+  const sig = [0x89, 0x50, 0x4e, 0x47]
+  if (png.byteLength < 24 || sig.some((b, i) => png[i] !== b)) return null
+  const view = new DataView(png.buffer, png.byteOffset, png.byteLength)
+  return { width: view.getUint32(16), height: view.getUint32(20) }
+}
+
 /** Whether a failed capture only means "no frame yet": the tab's renderer has
  * not handed the compositor a surface. A window born below the user's window
  * (session windows, window-order.ts) has never been painted on screen when the

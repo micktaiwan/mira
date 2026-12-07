@@ -43,6 +43,7 @@ import { changeWindowFullScreen, changeWindowMaximized } from './window-state'
 import {
   captureWhenPainted,
   clampCaptureSize,
+  pngDimensions,
   resolveScreenshotPath,
   type ScreenshotRequest,
   type ScreenshotResult
@@ -216,6 +217,7 @@ import {
 } from './tab-mru'
 import type { CloseFocus } from './tab-mru'
 import { focusAfterClose } from './close-focus'
+import { followsExtensionSelect, needsActiveTabResync } from './extension-select'
 import {
   type PersistedSessions,
   type PersistedWindow,
@@ -727,6 +729,11 @@ export class ProfileManager {
    * switch it triggers must NOT be recorded as a fresh MRU visit (that would
    * corrupt the very history we're walking). Read by recordMruVisit. */
   private mruSuppressRecord = false
+  /** The webContents materializeTab is handing to the extensions library right
+   * now, else null. The library declares every tab it is given active, so the
+   * select hook reads this to tell that reflex from a real request
+   * (extension-select.ts). */
+  private extensionAddingWc: WebContents | null = null
   /** Debounce for persisting settings during a panel resize drag: many width
    * updates per second update the layout live, but only settle to disk once idle. */
   private settingsSaveTimer: ReturnType<typeof setTimeout> | null = null
@@ -2435,7 +2442,16 @@ export class ProfileManager {
       selectTab: (wc) => {
         const target = live()
         const id = target ? this.tabIdForWebContents(target, wc) : null
-        if (target && id) this.selectTabIn(target, id)
+        if (!target || !id) return
+        // Not every call is a request: the library also fires this for a tab it
+        // was just given, and following that one took the keyboard away from the
+        // page the user was on (extension-select.ts).
+        const follows = followsExtensionSelect({
+          beingAdded: wc === this.extensionAddingWc,
+          tabId: id,
+          activeId: target.state.activeId
+        })
+        if (follows) this.selectTabIn(target, id)
       },
       removeTab: (wc) => {
         const target = live()
@@ -2577,7 +2593,21 @@ export class ProfileManager {
     this.startMediaCaptureFor(pw, tab.id, view.webContents)
     // Track the fresh tab for chrome.tabs — the extension system follows our
     // strip (materializeTab is the ONE place a tab webContents is born).
-    this.deps.extensions.addTab(view.webContents, pw.window)
+    // The library answers by declaring the tab active, whatever tab is; the
+    // select hook ignores that while extensionAddingWc names this webContents.
+    this.extensionAddingWc = view.webContents
+    try {
+      this.deps.extensions.addTab(view.webContents, pw.window)
+    } finally {
+      this.extensionAddingWc = null
+    }
+    // A tab born behind the active one: put the library back on the tab that is
+    // really active, so chrome.tabs.query({ active: true }) does not answer with
+    // a hidden tab. The hook sees a tab that is already active and does nothing.
+    if (needsActiveTabResync({ addedTabId: tab.id, activeId: pw.state.activeId })) {
+      const activeWc = pw.state.activeId ? this.liveContents(pw, pw.state.activeId) : null
+      if (activeWc) this.deps.extensions.selectTab(activeWc)
+    }
     // See create(): Cmd+Up/Down must fire even when this page holds focus.
     this.wireTabShortcuts(pw, view.webContents)
     // Optical magnifier: inject the input shim, register its binding, and detect
@@ -2736,11 +2766,13 @@ export class ProfileManager {
       // (and any focusChrome) when opening in background so nothing steals focus.
       this.notifyExtensionsActiveTab(pw)
     } else if (prevActiveId && pw.state.activeId !== prevActiveId) {
-      // materializeTab registered the tab with the extension lib, whose addTab()
-      // calls setActiveTab() when it thinks the window has no active tab — that
-      // fires our selectTab hook and flips activeId onto the fresh tab, undoing
-      // addTabInactive. Restore the tab that WAS active so a background open truly
-      // stays in the background; selectTabIn re-syncs the extension lib too.
+      // A safety net that should no longer fire. The extension lib declares every
+      // tab it is given active, which used to flip activeId onto the fresh tab on
+      // EVERY background open; materializeTab now ignores that (extension-select.ts).
+      // Selecting back here was the old repair, and it cost the user's page the
+      // keyboard: the page had been hidden in between and nothing gave it back.
+      // Kept so a background open stays in the background if anything else ever
+      // moves activeId during materializeTab.
       this.selectTabIn(pw, prevActiveId)
     }
     this.layout(pw)
@@ -7585,10 +7617,12 @@ export class ProfileManager {
         const shot = await this.captureTabPng(wc, req.fullPage)
         await mkdir(dirname(path), { recursive: true })
         await writeFile(path, shot.png)
+        // Report the file's own pixels (IHDR), not the CSS size the capture asked for.
+        const px = pngDimensions(shot.png) ?? { width: shot.width, height: shot.height }
         return {
           path,
-          width: shot.width,
-          height: shot.height,
+          width: px.width,
+          height: px.height,
           bytes: shot.png.byteLength,
           fullPage: req.fullPage,
           ...(shot.clamped ? { clamped: true } : {})
