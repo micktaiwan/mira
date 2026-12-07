@@ -50,6 +50,7 @@ mira tabs --profile personal --ids     # bare ids, one per line, active first: `
                                        # a profile with SEVERAL windows is refused (rc=2, "pick one with --window", ids listed on stderr): $ANCHOR is then
                                        # empty. Use `mira tabs --window <id> --ids | head -1` (ids from `mira windows`), and test `[ -n "$ANCHOR" ]`
                                        # (never awk the table: column 1 is blank/z/* so the id is $1 or $2)
+                                       # a tab by URL: `mira tabs | grep -m1 <substr> | grep -oE '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}'` (the age columns "15d" sit right after the id, so `awk '{print $2}'` can return an age), or `eval "$(mira use --url <substr>)"`
 mira windows                           # open windows (id / profile / tabs), * = focused
 mira profiles                          # every profile (id prefix / label / open) — the target of --profile
                                        # (`mira call list-profiles` prints it as ONE long json line, unreadable
