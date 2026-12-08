@@ -76,7 +76,7 @@ mira exec --out /tmp/x.json "JSON.stringify(rows)"  # write the result alone to 
                                        # Wrap the code in JSON.stringify(...) when the file is for a
                                        # JSON parser.
 mira press e --mod meta,shift          # a REAL keystroke (CDP, isTrusted) — for keyboard-driven web apps
-mira click --text 'Settings'           # a REAL mouse click (CDP) — also --selector <css>, --at x,y, --nth n, --scroll
+mira click --text 'Settings'           # a REAL mouse click (CDP) — also --selector <css>, --at x,y, --nth n, --scroll (--selector is plain CSS: `:has-text()` / `:contains()` are invalid, match a label with --text)
 mira snap                              # the page as a numbered list of what you can act on + its visible text
 mira click 12                          # click element [12] of the last snap
 mira frames                            # the tab's iframes, numbered (#0 = top), cross-origin ones included
@@ -94,6 +94,9 @@ mira open example.com [-b]             # OPEN X → new tab, leaves the current 
                                        # several profiles open (the usual case): add --profile <label> or it is refused
 mira close-tab --tab <id>              # close ONE tab (not `close --tab`, which does not exist)
 mira nav example.com                   # "go to X" → loads in place, OVERWRITES the pinned/active tab (-n: new tab)
+                                       # several profiles open: `--profile <label>` is required here too; `nav -n` prints the new tab id, and
+                                       # every later `exec`/`shot`/`click` needs that `--tab <id>` (`--profile` alone hits the profile's ACTIVE tab,
+                                       # not the one `nav -n` just made, so `exec` reads a blank page)
 mira done                              # close this Claude session's windows (see below)
 mira focus [--window <id>]             # bring ONE window to the front — FORBIDDEN unless explicitly asked
 mira focus --tab <id>                  # make THAT tab active, then raise its window (same ban applies)
@@ -274,7 +277,7 @@ rewrites any programmatic value (see the `execCommand` note further down).
 
 **A "Load more" button that `click --text` reports as `no match` in a background tab may simply not be rendered yet** (lazy content that only loads when the page is visible; `exec` counting the button also gives 0). Navigate in the session window (`mira nav <url>`), then `mira click --text '…' --scroll`: without `--scroll` a button below the fold answers `outside the viewport` and the loop clicks nothing.
 
-**A tab that vanished (`unknown tab: <id>`) was closed**, by the site mid-flow (a redirect, a popup that replaced itself, a session timeout) or by the user or a Mira restart. **A tab id is only good for the turn that read it: an id carried over from an earlier turn or day is stale by default**, so re-resolve the page by URL (`eval "$(mira use --url <substr>)"`, or `mira tabs --all | grep <substr>`: plain `mira tabs` lists one window, so a tab in another profile looks gone) instead of reusing the remembered id. Do not keep retrying `--tab <id>`: if no tab matches, the page is gone, so `mira open <url>` and pin the new id (`MIRA_TAB`).
+**Never retype or retranscribe a tab uuid** (a hand-copied id with one wrong character answers `unknown tab` exactly like a closed tab, and the hint blames a closed tab): store it once (`T=$(...)`, `export MIRA_TAB=...`, or `eval "$(mira use --url <substr>)"`) and reuse the variable; before concluding a tab was closed, compare the id with `mira tabs --all`. **A tab that vanished (`unknown tab: <id>`) was closed**, by the site mid-flow (a redirect, a popup that replaced itself, a session timeout) or by the user or a Mira restart. **A tab id is only good for the turn that read it: an id carried over from an earlier turn or day is stale by default**, so re-resolve the page by URL (`eval "$(mira use --url <substr>)"`, or `mira tabs --all | grep <substr>`: plain `mira tabs` lists one window, so a tab in another profile looks gone) instead of reusing the remembered id. Do not keep retrying `--tab <id>`: if no tab matches, the page is gone, so `mira open <url>` and pin the new id (`MIRA_TAB`).
 
 **A popup opened by a click (OAuth consent, SSO) may be unreachable.** It can open off-screen (top-left corner) and not appear in `list-tabs`, so no `--tab` can target it. Do not retry the click. Look for a way to avoid the popup (an already-authenticated session, a redirect flow instead of a popup, or `mira exec` reading the page's `window.open` target URL to open it as a normal tab)). Recipe for a `window.open`-based flow: in the opener tab, `mira exec` replaces `window.open` with a fake window object whose `location.replace`/`href` setter stores the URL in a global (the page typically sets the popup's location after opening it), trigger the click, read the stored URL, then `mira open` it as a normal tab **in the same profile** (the callback reaches the opener through the same origin, `postMessage` or storage), and finish on the opener page. If none exists, say the step is the user's.
 
@@ -327,7 +330,7 @@ when it is not — and that second case does not read as "too early", it reads a
 not exist", two hundred milliseconds before it appears. It returns the time actually waited, and on
 timeout it says what it was looking for and for how long.
 
-**A long `sleep N` before a `mira exec` is refused by the Claude Code harness** (`Blocked: sleep 25 followed by…`), and chaining shorter sleeps is refused too. Use `mira wait --text/--selector … --timeout <ms>`; for a condition `wait` cannot express, an `until <check>; do sleep 2; done` loop with a counter cap, or `Monitor`.
+**A long `sleep N` before a `mira exec` is refused by the Claude Code harness** (`Blocked: sleep 25 followed by…`), and chaining shorter sleeps is refused too. Use `mira wait --text/--selector … --timeout <ms>`; for a condition `wait` cannot express, an `until <check>; do sleep 2; done` loop with a counter cap, or `Monitor` (a deferred tool: load its schema with `ToolSearch` `select:Monitor` first, the call fails validation without its required `description`).
 
 **`mira wait --gone` succeeds at once (1-2 ms) on a target that was never on the page**, so it proves nothing about a spinner you were too early or too late to see. Wait for the target to appear first (or for the final text), then `--gone`. Likewise `mira console --level` takes the full word (`verbose|info|warning|error`), not `e`.
 
@@ -616,8 +619,8 @@ before concluding.
 - An asleep tab (lazy-load, discard, auto-sleep; `z` in `mira tabs`) makes page-bound commands fail
   (`tab is asleep`). `mira reload --tab <id>` wakes it without switching the window to it, then
   `mira wait --tab <id> --host <site>` before the next `exec`; `select-tab` wakes it too, but makes
-  it the visible tab. A tab can also be asleep right after a redirect (seen once, after an OAuth
-  consent page; cause not established): when an `exec` chained after a click that navigates answers
+  it the visible tab. A tab can also be asleep right after a redirect (seen after an OAuth
+  consent page, and after `mira nav` to a login page followed by a SSO click such as `Continue with Google`; cause not established): when an `exec` chained after a click that navigates answers
   `tab is asleep`, the click itself went through, so wake the tab and read the result instead of
   redoing the click. Seen again with `activate-tab` on a background tab right after a cross-origin navigation: `mira reload` wakes it but reloads the stored url, which may have lost a one-shot callback query string, so for a flow whose result lives in that query, read the url (`mira tabs`) before the tab can sleep, or open the callback in the foreground. `exec` never wakes a tab on its own (waking races the page load). Waking reloads the stored url, so form state typed into an asleep tab is already gone: re-fill after waking, and read the page before assuming a half-filled form survived. Auto-sleep puts a loaded tab to sleep once it has gone 12 h (setting:
   `get-auto-sleep` / `set-auto-sleep`, Settings > Tabs) without being on screen (counted from its
