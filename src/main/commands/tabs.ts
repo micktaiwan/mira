@@ -147,10 +147,10 @@ export interface TabsContext {
   /** Unpin a tab: it returns to the head of the regular tabs, right under the
    * pinned block. Throws on an unknown id. */
   unpinTab: (id: string) => { id: string; pinned: boolean }
-  /** Set or clear a tab's keep-awake flag. Turning it on wakes the tab if asleep
-   * (a kept-awake tab is always live) and makes it survive restarts alive and
-   * immune to discard; turning it off just drops the flag. Throws on an unknown
-   * id. */
+  /** Set or clear a tab's keep-awake flag, in whichever window holds the id (tab
+   * ids are globally unique). Turning it on wakes the tab if asleep (a kept-awake
+   * tab is always live) and makes it survive restarts alive and immune to
+   * discard; turning it off just drops the flag. Throws on an unknown id. */
   setTabKeepAwake: (id: string, keepAwake: boolean) => { id: string; keepAwake: boolean }
   /** Reopen the most recently closed tab of this window (Cmd+Shift+T). Pops the
    * per-window closed-tab stack, restoring the tab at its former position (and

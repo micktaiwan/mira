@@ -6417,6 +6417,20 @@ export class ProfileManager {
     throw new Error(`unknown tab: ${tabId}`)
   }
 
+  /** Set/clear keep-awake by the tab's globally-unique id, in WHICHEVER window
+   * holds it. An external caller (`mira call set-tab-awake --params
+   * '{"tabId":…}'`) is never bound to the right window, and answering `unknown
+   * tab` for an id `mira tabs` just listed read as "the tab is gone" (2026-12-09).
+   * Same resolution as closeTabAnywhere / discardTabAnywhere. */
+  private setTabKeepAwakeAnywhere(tabId: string, keepAwake: boolean): { id: string; keepAwake: boolean } {
+    for (const pw of this.openById.values()) {
+      if (pw.state.tabs.some((t) => t.id === tabId)) {
+        return this.setTabKeepAwakeIn(pw, tabId, keepAwake)
+      }
+    }
+    throw new Error(`unknown tab: ${tabId}`)
+  }
+
   private focusedId(): string | null {
     return this.findByWindow(BrowserWindow.getFocusedWindow())?.id ?? null
   }
@@ -7770,10 +7784,9 @@ export class ProfileManager {
         if (!target) throw new Error('no target window')
         return this.setTabPinnedIn(target, id, false)
       },
-      setTabKeepAwake: (id, keepAwake) => {
-        if (!target) throw new Error('no target window')
-        return this.setTabKeepAwakeIn(target, id, keepAwake)
-      },
+      // Resolved across every open window (like discard-tab): the id is globally
+      // unique, and a socket caller need not target the right window first.
+      setTabKeepAwake: (id, keepAwake) => this.setTabKeepAwakeAnywhere(id, keepAwake),
       selectTab: (id) => {
         if (!target) throw new Error('no target window')
         // A sidebar click hands the keyboard to the page; a socket/MCP select

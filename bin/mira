@@ -426,7 +426,7 @@ function report(res, { json, pretty } = {}) {
     const badId = String(res.error).replace(/^unknown tab:\s*/, '').trim()
     if (badId.length > 0 && badId.length < 36) {
       process.stderr.write(`hint: "${badId}" is a prefix, not a full id: --tab takes the whole uuid exactly as \`mira tabs\` prints it (prefixes are not resolved). Copy the full id from that listing.\n`)
-    } else process.stderr.write('hint: that tab no longer exists; run `mira tabs` (or `mira tabs --profile <p>`) to get the current id, then pass it with --tab. If no listed tab matches the page, it was closed: `mira open <url>` and use the new id.\n')
+    } else process.stderr.write('hint: no tab with that id in the window this command targeted. `mira tabs --all` lists the tabs of EVERY window: an id listed there is not gone, it lives in another window. To wake a sleeping tab (z), run `mira reload --tab <id>`. If no listed tab matches the page, it was closed: `mira open <url>` and use the new id.\n')
   }
   if (!res.ok && /capture came back empty|Unable to capture screenshot|UnknownVizError/.test(String(res.error ?? ''))) {
     // A tab that is not the active one of its window (every `open -b` tab) has no layout: it cannot be captured,

@@ -331,6 +331,12 @@ describe('buildCall — generic passthrough', () => {
       command: 'discard-tab',
       params: { tabId: 't1' }
     })
+    // set-tab-awake takes `tabId` too: the `--tab <id>` route to keep-awake used
+    // to reach the daemon with no params, so only `--params '{"tabId":…}'` worked.
+    expect(buildCall('set-tab-awake', '{"keepAwake":true}', 't1').request).toEqual({
+      command: 'set-tab-awake',
+      params: { keepAwake: true, tabId: 't1' }
+    })
     // get-console is tab-bound too, so `mira get-console` respects the pinned tab.
     expect(buildCall('get-console', undefined, 't1').request).toEqual({
       command: 'get-console',

@@ -109,7 +109,7 @@ export function sessionWindowProfile(opts: {
   return {
     error:
       `refusing to guess a profile for this session's window: ${distinct.length} profiles are open. ` +
-      `Name one with --profile <label|id>.`
+      `Open: ${distinct.join(', ')}. Name one with --profile <label|id> (\`mira profiles\` shows labels).`
   }
 }
 
