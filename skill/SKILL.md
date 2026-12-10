@@ -669,7 +669,7 @@ before concluding.
   SPAs), but not everywhere. Seen on an e-mail field that turns addresses into tags: the
   text was in the DOM value, the form had not seen it and its submit button stayed disabled, while
   `mira type` followed by `mira press ,` produced the tags. So after an `execCommand`, read the
-  form's state (button enabled, tag present), not the field's value. **A submit button that stays disabled after an `execCommand` on a web-component textarea needs one real keystroke**: `mira click` the field, then `mira press Space` and `mira press Backspace` (the text is unchanged, the form now sees input and enables the button). ⚠️ **Setting `input.value` directly does not work** on a
+  form's state (button enabled, tag present), not the field's value. **A submit button that stays disabled after an `execCommand` on a web-component textarea needs one real keystroke**: `mira click` the field, then `mira press Space` and `mira press Backspace` (the text is unchanged, the form now sees input and enables the button; the same cure when a character counter stays at 0 after `execCommand`). ⚠️ **Setting `input.value` directly does not work** on a
   React field, even through the native `HTMLInputElement.prototype` setter followed by a
   `dispatchEvent('input')`: the value is rewritten on the next render and the field comes out
   empty, with no error. To replace the content rather than append, `t.select()` before inserting.
@@ -698,6 +698,15 @@ before concluding.
   (the read-back shows `6___-____`). Do not retry the type. Set each box with the native value setter
   (`Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input, ch)`), dispatch an
   `input` event per box, then read the values back before clicking submit.
+- **`type --focused` is ignored by `<input type=date>`**: the segmented field takes
+  no inserted text. Focus the field with `mira click --selector`, then one `mira press <digit>` per digit in
+  the field's own order (locale: `ddmmyyyy` or `mmddyyyy`; no separators). Judge success by the form's
+  state, never by the field's value.
+- **Web-component apps (Salesforce Lightning/LWC, shadow DOM everywhere)**: `snap` sees nothing inside, and
+  walking up with `parentElement` stops at `null` on a shadow root's first child. Climb with
+  `el.parentElement || el.getRootNode().host`, and search with a recursive helper that descends into
+  `el.shadowRoot` (`document.querySelector` never crosses it). To act, `mira click --text` or
+  `--selector` of a light-DOM ancestor, then `type --focused` / `press`.
 - **A tab that is not the active one in its window has no layout at all.** `innerWidth` and
   `innerHeight` read `0x0`, so `snap` returns an empty list, `click --selector` finds nothing, and
   `shot` writes a blank or absurdly narrow PNG (measured: `413×2541` and a 12 KB solid image). This is not the "covered window" case above — the window can be perfectly visible, the
