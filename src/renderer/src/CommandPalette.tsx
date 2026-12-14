@@ -1,4 +1,13 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent
+} from 'react'
+import { revealRow, ROW_HEIGHT, visibleRows } from './palette-window'
 import {
   buildPaletteList,
   goToEntry,
@@ -54,7 +63,9 @@ function CommandPalette({
   const [query, setQuery] = useState(initialQuery)
   const [selected, setSelected] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
-  const selectedRef = useRef<HTMLButtonElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const [scrollTop, setScrollTop] = useState(0)
+  const [height, setHeight] = useState(() => Math.ceil(window.innerHeight * 0.6))
 
   // Focus the input SYNCHRONOUSLY on mount (before the browser paints), caret where
   // the user was typing in the URL bar (or at the end for Cmd+K). useLayoutEffect (not rAF) is what
@@ -87,10 +98,23 @@ function CommandPalette({
   // range (avoids a setState-in-effect just to re-clamp).
   const active = filtered.length ? Math.min(selected, filtered.length - 1) : 0
 
-  // Keep the selected row visible as the selection moves (a DOM side effect).
-  useEffect(() => {
-    selectedRef.current?.scrollIntoView({ block: 'nearest' })
-  }, [active])
+  useLayoutEffect(() => {
+    const list = listRef.current
+    if (!list) return
+    const observer = new ResizeObserver(([entry]) => setHeight(entry.contentRect.height))
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [])
+
+  const { start, end } = visibleRows(filtered.length, scrollTop, height)
+  const select = (index: number): void => {
+    setSelected(index)
+    const list = listRef.current
+    if (!list) return
+    const top = revealRow(index, list.scrollTop, height)
+    if (top !== list.scrollTop) list.scrollTop = top
+    setScrollTop(list.scrollTop)
+  }
 
   // Run a pick. `forceNewTab` (Cmd held) flips the mode's default target. A
   // navigable row (url set) goes through `navigate` (which normalizes and can open
@@ -117,10 +141,10 @@ function CommandPalette({
       onClose()
     } else if (e.key === 'ArrowDown') {
       e.preventDefault()
-      setSelected(Math.min(active + 1, filtered.length - 1))
+      select(Math.max(0, Math.min(active + 1, filtered.length - 1)))
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
-      setSelected(Math.max(active - 1, 0))
+      select(Math.max(active - 1, 0))
     } else if (e.key === 'Enter') {
       e.preventDefault()
       // Launcher: Cmd+Enter is the web-search shortcut, whatever row is selected.
@@ -149,7 +173,7 @@ function CommandPalette({
           value={query}
           onChange={(e) => {
             setQuery(e.target.value)
-            setSelected(0)
+            select(0)
           }}
           onKeyDown={onKeyDown}
           spellCheck={false}
@@ -157,34 +181,45 @@ function CommandPalette({
           autoCapitalize="off"
           autoCorrect="off"
         />
-        <div className="palette-list">
+        <div
+          ref={listRef}
+          className="palette-list"
+          onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        >
           {filtered.length === 0 ? (
             <div className="palette-empty">No matches</div>
           ) : (
-            filtered.map((entry, i) => (
-              <button
-                key={entry.id}
-                ref={i === active ? selectedRef : undefined}
-                type="button"
-                className={`palette-row${i === active ? ' selected' : ''}`}
-                data-group={entry.group.toLowerCase()}
-                // Hover selects, so mouse and keyboard share one highlight.
-                onMouseMove={() => setSelected(i)}
-                onClick={(e) => runEntry(entry, e.metaKey)}
-              >
-                <span className="palette-icon" aria-hidden="true">
-                  {entry.id === 'address:go' ? '↵' : GROUP_ICONS[entry.group]}
-                </span>
-                <span className="palette-row-main">
-                  <span className="palette-title">{entry.title}</span>
-                  {entry.subtitle && <span className="palette-subtitle">{entry.subtitle}</span>}
-                </span>
-                {entry.shortcut && <span className="palette-shortcut">{entry.shortcut}</span>}
-                <span className="palette-group-tag">
-                  {entry.id === 'address:go' ? '↵' : entry.group}
-                </span>
-              </button>
-            ))
+            <div
+              style={{
+                paddingTop: start * ROW_HEIGHT,
+                paddingBottom: (filtered.length - end) * ROW_HEIGHT
+              }}
+            >
+              {filtered.slice(start, end).map((entry, offset) => (
+                <button
+                  key={entry.id}
+                  style={{ height: ROW_HEIGHT }}
+                  type="button"
+                  className={`palette-row${start + offset === active ? ' selected' : ''}`}
+                  data-group={entry.group.toLowerCase()}
+                  // Hover selects, so mouse and keyboard share one highlight.
+                  onMouseMove={() => setSelected(start + offset)}
+                  onClick={(e) => runEntry(entry, e.metaKey)}
+                >
+                  <span className="palette-icon" aria-hidden="true">
+                    {entry.id === 'address:go' ? '↵' : GROUP_ICONS[entry.group]}
+                  </span>
+                  <span className="palette-row-main">
+                    <span className="palette-title">{entry.title}</span>
+                    {entry.subtitle && <span className="palette-subtitle">{entry.subtitle}</span>}
+                  </span>
+                  {entry.shortcut && <span className="palette-shortcut">{entry.shortcut}</span>}
+                  <span className="palette-group-tag">
+                    {entry.id === 'address:go' ? '↵' : entry.group}
+                  </span>
+                </button>
+              ))}
+            </div>
           )}
         </div>
       </div>
@@ -192,4 +227,4 @@ function CommandPalette({
   )
 }
 
-export default CommandPalette
+export default memo(CommandPalette)

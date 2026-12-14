@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { shouldSyncAddressBar } from './App'
+import { shouldSyncAddressBar } from './tab-display'
 
 describe('shouldSyncAddressBar', () => {
   it('resyncs when the active tab changed, even while the bar is focused', () => {

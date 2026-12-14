@@ -1,58 +1,59 @@
-import { useRef } from 'react'
+import { useEffect, useRef } from 'react'
+import { panelDrag } from './panel-resize'
 
 // A thin draggable divider for resizing a panel. It is a fixed overlay pinned to
 // the panel's inner edge (positioned via CSS from --sidebar-width /
 // --skill-pane-width), so it sits over the panel's own chrome — NOT over the
 // native WebContentsView, which would swallow the drag (trap #3 in .claude/rules/main-native-gotchas.md).
 //
-// While dragging it reports the new width live (onResize) so the chrome can
-// update the CSS var and ask main to reflow the web view; onCommit fires once on
-// release for the final persist.
-
+// Read the actual CSS width at drag start, including changes from other windows.
 interface Props {
   /** Positioning class: 'resize-handle-sidebar' (left panel) or
    * 'resize-handle-pane' (right pane). */
   className: string
-  /** Current panel width — the drag starts from here. */
-  width: number
+  variable: '--sidebar-width' | '--skill-pane-width'
+  command: 'set-sidebar-width' | 'set-skill-pane-width'
   min: number
   max: number
   /** True when dragging LEFT should grow the panel (the right pane); false for a
    * left panel that grows when dragged right. */
   invert: boolean
-  /** New (clamped) width during the drag. */
-  onResize: (width: number) => void
-  /** Final width on mouse release. */
-  onCommit: (width: number) => void
 }
 
 function ResizeHandle({
   className,
-  width,
+  variable,
+  command,
   min,
   max,
-  invert,
-  onResize,
-  onCommit
+  invert
 }: Props): React.JSX.Element {
-  const latest = useRef(width)
+  const endDrag = useRef<(() => void) | null>(null)
+  useEffect(() => () => endDrag.current?.(), [])
 
   const onMouseDown = (e: React.MouseEvent): void => {
     e.preventDefault()
+    endDrag.current?.()
+    const root = document.documentElement
     const startX = e.clientX
-    const startWidth = width
-    latest.current = startWidth
+    const startWidth = parseFloat(getComputedStyle(root).getPropertyValue(variable))
+    const drag = panelDrag(startWidth, (width) => {
+      root.style.setProperty(variable, width + 'px')
+      void window.mira.command(command, { width })
+    })
     const onMove = (ev: MouseEvent): void => {
       const dx = ev.clientX - startX
-      const next = Math.max(min, Math.min(max, startWidth + (invert ? -dx : dx)))
-      latest.current = next
-      onResize(next)
+      drag.move(Math.round(Math.max(min, Math.min(max, startWidth + (invert ? -dx : dx)))))
     }
     const onUp = (): void => {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
-      onCommit(latest.current)
+      window.removeEventListener('blur', onUp)
+      endDrag.current = null
+      drag.finish()
     }
+    endDrag.current = onUp
+    window.addEventListener('blur', onUp)
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
   }

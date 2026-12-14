@@ -20,6 +20,8 @@ export interface TabInfo {
   /** Whether the tab's main frame is currently loading (live runtime flag).
    * Drives the toolbar reload spinner beside the address bar. */
   loading: boolean
+  waking?: boolean
+  heavyBytes?: number | null
 }
 
 /** A tab folder (metadata): the sidebar groups tabs by folderId; this carries the
@@ -98,8 +100,11 @@ export interface MiraAPI {
   /** Subscribe to the file-downloads list changing (a download starts, progresses,
    * or finishes) so the status bar can re-poll get-download-stats. Returns unsubscribe. */
   onDownloadsChanged: (callback: () => void) => () => void
+  onPanelWidths: (
+    callback: (widths: { sidebarWidth: number; skillPaneWidth: number }) => void
+  ) => () => void
   /** Subscribe to this window's tab strip changing. Returns unsubscribe. */
-  onTabsChanged: (callback: (state: TabsState) => void) => () => void
+  onTabsChanged: (callback: (state: TabsState | { changed: TabInfo[] }) => void) => () => void
   /** Subscribe to the "focus the address bar" push (new tab opened). Returns unsubscribe. */
   onFocusAddressBar: (callback: () => void) => () => void
   /** Subscribe to the "open this tab folder's name field" push (a folder created

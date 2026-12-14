@@ -1,5 +1,5 @@
 /* Page-area spinner shown while the active tab wakes (features/loading/
-   WakingSpinner). Main hides the tab's native view until its first paint, so
+   WakingSpinner). Main hides the tab's native view until navigation commits, so
    this sits in the body region the view will cover. Reuses the toolbar
    spinner's glyph and rotation. */
 

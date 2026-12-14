@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import Sidebar, { type TabInfo } from './Sidebar'
 import StatusBar from './StatusBar'
 import Settings from './Settings'
@@ -14,7 +14,8 @@ import { useRevealTab } from './features/reveal-tab/useRevealTab'
 import { useNavButton } from './features/nav-history/useNavButton'
 import TerminalPane from './features/terminal/TerminalPane'
 import { applyTheme, initialTheme } from './features/profile-theme/profile-theme'
-import type { SkillPaneState, TabFolder } from '../../preload/index.d'
+import { bookmarkIndex, mergeRows, shouldSyncAddressBar } from './tab-display'
+import type { BookmarkNode, SkillPaneState, TabFolder } from '../../preload/index.d'
 
 // Panel width bounds — must match SIDEBAR_WIDTH / SKILL_PANE_WIDTH in
 // src/main/settings-store.ts (main clamps to the same range authoritatively).
@@ -31,41 +32,6 @@ async function run(name: string, params?: unknown): Promise<Record<string, unkno
 /** The active tab's URL, or '' when there is no active tab. */
 function activeUrlOf(tabs: TabInfo[], activeId: string | null): string {
   return tabs.find((t) => t.id === activeId)?.url ?? ''
-}
-
-/** The active tab's title, or '' when there is no active tab. */
-function activeTitleOf(tabs: TabInfo[], activeId: string | null): string {
-  return tabs.find((t) => t.id === activeId)?.title ?? ''
-}
-
-/** Whether an address-bar push should overwrite the field. When the active tab
- * changed (select / close / open) we always resync, else a stale URL lingers
- * while the bar holds focus. For a same-tab push (live title/favicon) we skip
- * while focused so the user's in-progress edit is not clobbered. */
-export function shouldSyncAddressBar(tabChanged: boolean, barFocused: boolean): boolean {
-  return tabChanged || !barFocused
-}
-
-/** A favorites tree node as the chrome sees it. The full tree lives in the native
- * Bookmarks menu (main-side); the chrome only needs the flat url→id map to drive
- * the address-bar star, so `url`/`children` are optional here. */
-interface BookmarkNode {
-  id: string
-  kind: 'url' | 'folder'
-  title: string
-  url?: string
-  children?: BookmarkNode[]
-}
-
-/** Every url favorite in the tree, flattened (folders dropped) — enough to tell
- * whether the active page is bookmarked and to find its id for removal. */
-function flattenBookmarkUrls(tree: BookmarkNode[]): Array<{ id: string; url: string }> {
-  const out: Array<{ id: string; url: string }> = []
-  for (const node of tree) {
-    if (node.kind === 'url' && node.url) out.push({ id: node.id, url: node.url })
-    else if (node.children) out.push(...flattenBookmarkUrls(node.children))
-  }
-  return out
 }
 
 function App(): React.JSX.Element {
@@ -133,10 +99,6 @@ function App(): React.JSX.Element {
   // The fullscreen media gallery (Cmd+Alt+Shift+M). Main owns it (it hides the
   // active web view so the overlay is visible) and pushes the open state here.
   const [mediaGalleryOpen, setMediaGalleryOpen] = useState(false)
-  // Resizable panel widths (px). Seeded from settings on mount; a drag updates
-  // them live (CSS var + a throttled command so main reflows the web view).
-  const [sidebarWidth, setSidebarWidth] = useState(240)
-  const [skillPaneWidth, setSkillPaneWidth] = useState(360)
   // The Cmd+scroll page-zoom gesture (optical magnifier), off by default — it
   // fires too easily while scrolling with Cmd held. Armed on demand from the
   // toolbar toggle beside the address bar; seeded from settings on mount.
@@ -171,31 +133,49 @@ function App(): React.JSX.Element {
   }
 
   useEffect(() => {
-    const load = async (): Promise<void> => {
-      const res = await run('list-tabs')
-      if (!res.ok) return
-      const nextTabs = (res.tabs as TabInfo[]) ?? []
-      const nextActiveId = (res.activeId as string | null) ?? null
-      setTabs(nextTabs)
-      setActiveId(nextActiveId)
-      setPanelCollapsed(Boolean(res.panelCollapsed))
-      syncAddressBar(nextTabs, nextActiveId)
-      // Folders ride a separate channel from the tab strip; seed them on mount
-      // (later changes arrive on the tabs-changed push below).
-      const fres = await run('list-tab-folders')
-      if (fres.ok) setFolders((fres.folders as TabFolder[]) ?? [])
+    let alive = true
+    let rows: TabInfo[] | undefined
+    let active: string | null = null
+    const pending = new Map<string, TabInfo>()
+    const apply = (incoming: TabInfo[], id: string | null, patch: boolean): void => {
+      const next = mergeRows(rows ?? [], incoming, patch)
+      if (next === rows && id === active) return
+      rows = next
+      active = id
+      setTabs(next)
+      setActiveId(id)
+      syncAddressBar(next, id)
     }
-    void load()
-    // Main pushes on every tab change (new / close / select / navigate / panel
-    // toggle), so the sidebar and address bar stay live without polling.
-    return window.mira.onTabsChanged((state) => {
-      setTabs(state.tabs)
-      setActiveId(state.activeId)
+    const unsubscribe = window.mira.onTabsChanged((state) => {
+      if ('changed' in state) {
+        if (rows) apply(state.changed, active, true)
+        else for (const row of state.changed) pending.set(row.id, row)
+        return
+      }
+      pending.clear()
+      apply(state.tabs, state.activeId, false)
       setPanelCollapsed(state.panelCollapsed)
       setChromeHidden(state.chromeHidden)
       setFolders(state.folders)
-      syncAddressBar(state.tabs, state.activeId)
     })
+    // A structural push wins over a late mount reply. During a chrome reload
+    // page updates may arrive first, so replay them over the initial strip.
+    void Promise.all([run('list-tabs'), run('list-tab-folders')]).then(([res, fres]) => {
+      if (!alive || rows || !res.ok) return
+      const initial = (res.tabs as TabInfo[]) ?? []
+      apply(
+        mergeRows(initial, [...pending.values()], true),
+        (res.activeId as string | null) ?? null,
+        false
+      )
+      pending.clear()
+      setPanelCollapsed(Boolean(res.panelCollapsed))
+      if (fres.ok) setFolders((fres.folders as TabFolder[]) ?? [])
+    })
+    return () => {
+      alive = false
+      unsubscribe()
+    }
   }, [])
 
   useEffect(() => {
@@ -322,13 +302,30 @@ function App(): React.JSX.Element {
     void window.mira.command('set-chat-options', patch)
   }, [])
 
-  // Load the persisted panel widths once (main is the source of truth).
+  // Widths live in CSS during a drag. Changes from the socket and other
+  // windows follow the same authoritative settings as the native views.
   useEffect(() => {
+    let alive = true
+    let receivedWidths = false
+    const applyWidths = (sidebarWidth: number, skillPaneWidth: number): void => {
+      const style = document.documentElement.style
+      style.setProperty('--sidebar-width', sidebarWidth + 'px')
+      style.setProperty('--skill-pane-width', skillPaneWidth + 'px')
+    }
+    const unsubscribe = window.mira.onPanelWidths?.((widths) => {
+      receivedWidths = true
+      applyWidths(widths.sidebarWidth, widths.skillPaneWidth)
+    })
     void (async () => {
       const res = await run('get-settings')
-      if (!res.ok) return
-      if (typeof res.sidebarWidth === 'number') setSidebarWidth(res.sidebarWidth)
-      if (typeof res.skillPaneWidth === 'number') setSkillPaneWidth(res.skillPaneWidth)
+      if (!alive || !res.ok) return
+      if (
+        !receivedWidths &&
+        typeof res.sidebarWidth === 'number' &&
+        typeof res.skillPaneWidth === 'number'
+      ) {
+        applyWidths(res.sidebarWidth, res.skillPaneWidth)
+      }
       setMagnifierEnabled(res.magnifierEnabled === true)
       // Seed the chat options bar from the persisted llm config.
       const llm = res.llm as { provider?: string; model?: string; loadMcp?: boolean } | undefined
@@ -340,29 +337,11 @@ function App(): React.JSX.Element {
         })
       }
     })()
+    return () => {
+      alive = false
+      unsubscribe?.()
+    }
   }, [])
-
-  // Reflect the widths into the CSS vars that size the chrome panels (main sizes
-  // the native web view separately, from the same numbers).
-  useEffect(() => {
-    document.documentElement.style.setProperty('--sidebar-width', `${sidebarWidth}px`)
-  }, [sidebarWidth])
-  useEffect(() => {
-    document.documentElement.style.setProperty('--skill-pane-width', `${skillPaneWidth}px`)
-  }, [skillPaneWidth])
-
-  // During a drag, coalesce the width commands to one per animation frame so main
-  // reflows the web view smoothly without a flood of IPC (it persists debounced).
-  const sidebarRaf = useRef<{ w: number; id: number | null }>({ w: 0, id: null })
-  const paneRaf = useRef<{ w: number; id: number | null }>({ w: 0, id: null })
-  const sendWidth = (ref: typeof sidebarRaf, command: string, width: number): void => {
-    ref.current.w = width
-    if (ref.current.id !== null) return
-    ref.current.id = requestAnimationFrame(() => {
-      ref.current.id = null
-      void window.mira.command(command, { width: ref.current.w })
-    })
-  }
 
   useEffect(() => {
     // Main pushes this when a new tab opens (click or Cmd+T): show the new tab's
@@ -400,22 +379,15 @@ function App(): React.JSX.Element {
   // native layer would otherwise cover. The tab url carries the requested
   // sub-section (mira://settings/<section>, set by open-settings / the
   // chrome://extensions alias); undefined when none was asked.
-  const settingsTab = tabs.find((t) => t.id === activeId && t.kind === 'settings')
-  const settingsActive = settingsTab !== undefined
-  const settingsSection = settingsTab?.url.split('/')[3]
-  // Live loading state of the active tab, driving the toolbar reload spinner.
-  const activeLoading = tabs.some((t) => t.id === activeId && t.loading)
-  // The active tab was just woken and has not painted: main keeps its view
-  // hidden, so the body shows a spinner in its place.
-  const activeWaking = tabs.some((t) => t.id === activeId && t.waking === true)
-
-  // The star reflects whether the ACTIVE tab's real url (not the edited bar text)
-  // is already a favorite. Empty when there is no active tab → the star disables.
-  // Favorites are a tree (folders), so flatten to url nodes to find a match.
-  const activeUrl = activeUrlOf(tabs, activeId)
-  const currentBookmark = activeUrl
-    ? flattenBookmarkUrls(bookmarks).find((b) => b.url === activeUrl)
-    : undefined
+  const activeTab = tabs.find((t) => t.id === activeId)
+  const settingsActive = activeTab?.kind === 'settings'
+  const settingsSection = settingsActive ? activeTab.url.split('/')[3] : undefined
+  const activeLoading = activeTab?.loading === true
+  const activeWaking = activeTab?.waking === true
+  const activeUrl = activeTab?.url ?? ''
+  const loaded = useMemo(() => tabs.reduce((n, t) => n + Number(t.loaded), 0), [tabs])
+  const favorites = useMemo(() => bookmarkIndex(bookmarks), [bookmarks])
+  const currentBookmark = favorites.get(activeUrl)
 
   const onToggleBookmark = (): void => {
     // Toggle the active page: un-star removes it, star adds it. add-bookmark with
@@ -423,6 +395,34 @@ function App(): React.JSX.Element {
     if (currentBookmark) window.mira.command('remove-bookmark', { id: currentBookmark.id })
     else window.mira.command('add-bookmark', {})
   }
+
+  // Keep the command callbacks and sidebar subtree stable across toolbar edits.
+  const sidebar = useMemo(
+    () => (
+      <Sidebar
+        tabs={tabs}
+        activeId={activeId}
+        onSelect={(id) => window.mira.command('select-tab', { id })}
+        onClose={(id) => window.mira.command('close-tab', { id })}
+        onNew={() => window.mira.command('new-tab')}
+        onMove={(id, toIndex) => window.mira.command('move-tab', { id, toIndex })}
+        onContextMenu={(id) => window.mira.command('show-tab-menu', { tabId: id })}
+        folders={folders}
+        editingFolderId={editingFolderId}
+        onEditFolderStart={(id) => setEditingFolderId(id)}
+        onEditFolderEnd={() => setEditingFolderId(null)}
+        onToggleFolder={(id) => window.mira.command('toggle-tab-folder', { id })}
+        onRenameFolder={(id, title) => window.mira.command('rename-tab-folder', { id, title })}
+        onRemoveFolder={(id) => window.mira.command('remove-tab-folder', { id })}
+        onFolderContextMenu={(id) => window.mira.command('show-folder-menu', { folderId: id })}
+        onMoveTabToFolder={(tabId, folderId) =>
+          window.mira.command('move-tab-to-folder', { tabId, folderId })
+        }
+        onDetach={(tabId, x, y) => window.mira.command('detach-tab', { id: tabId, x, y })}
+      />
+    ),
+    [tabs, activeId, folders, editingFolderId]
+  )
 
   return (
     <div className="chrome">
@@ -467,9 +467,9 @@ function App(): React.JSX.Element {
             ⟳
           </button>
           <form className="address-form" onSubmit={onSubmitUrl}>
-            {activeTitleOf(tabs, activeId) && (
-              <span className="address-title" title={activeTitleOf(tabs, activeId)}>
-                {activeTitleOf(tabs, activeId)}
+            {activeTab?.title && (
+              <span className="address-title" title={activeTab.title}>
+                {activeTab.title}
               </span>
             )}
             <input
@@ -624,29 +624,7 @@ function App(): React.JSX.Element {
         </div>
       )}
       <div className="body">
-        {!panelCollapsed && (
-          <Sidebar
-            tabs={tabs}
-            activeId={activeId}
-            onSelect={(id) => window.mira.command('select-tab', { id })}
-            onClose={(id) => window.mira.command('close-tab', { id })}
-            onNew={() => window.mira.command('new-tab')}
-            onMove={(id, toIndex) => window.mira.command('move-tab', { id, toIndex })}
-            onContextMenu={(id) => window.mira.command('show-tab-menu', { tabId: id })}
-            folders={folders}
-            editingFolderId={editingFolderId}
-            onEditFolderStart={(id) => setEditingFolderId(id)}
-            onEditFolderEnd={() => setEditingFolderId(null)}
-            onToggleFolder={(id) => window.mira.command('toggle-tab-folder', { id })}
-            onRenameFolder={(id, title) => window.mira.command('rename-tab-folder', { id, title })}
-            onRemoveFolder={(id) => window.mira.command('remove-tab-folder', { id })}
-            onFolderContextMenu={(id) => window.mira.command('show-folder-menu', { folderId: id })}
-            onMoveTabToFolder={(tabId, folderId) =>
-              window.mira.command('move-tab-to-folder', { tabId, folderId })
-            }
-            onDetach={(tabId, x, y) => window.mira.command('detach-tab', { id: tabId, x, y })}
-          />
-        )}
+        {!panelCollapsed && sidebar}
         {/* A web tab's WebContentsView (a native layer) covers the rest of the
             body. The Settings tab has no view, so main hides all views and we
             render the Settings panel here instead. */}
@@ -657,7 +635,9 @@ function App(): React.JSX.Element {
         )}
         {activeWaking && !settingsActive && <WakingSpinner />}
       </div>
-      {!chromeHidden && <StatusBar />}
+      {!chromeHidden && (
+        <StatusBar activeId={activeId} url={activeUrl} loaded={loaded} total={tabs.length} />
+      )}
       {/* Mounted only while open, so its search/selection state starts fresh each
           time. Main has hidden the web view, so this overlay is visible. `mode`
           decides the default target of a page pick (current tab in address mode,
@@ -692,35 +672,21 @@ function App(): React.JSX.Element {
       {!panelCollapsed && (
         <ResizeHandle
           className="resize-handle-sidebar"
-          width={sidebarWidth}
+          variable="--sidebar-width"
+          command="set-sidebar-width"
           min={SIDEBAR_MIN}
           max={SIDEBAR_MAX}
           invert={false}
-          onResize={(w) => {
-            setSidebarWidth(w)
-            sendWidth(sidebarRaf, 'set-sidebar-width', w)
-          }}
-          onCommit={(w) => {
-            setSidebarWidth(w)
-            void window.mira.command('set-sidebar-width', { width: w })
-          }}
         />
       )}
       {skillPane.open && (
         <ResizeHandle
           className="resize-handle-pane"
-          width={skillPaneWidth}
+          variable="--skill-pane-width"
+          command="set-skill-pane-width"
           min={PANE_MIN}
           max={PANE_MAX}
           invert={true}
-          onResize={(w) => {
-            setSkillPaneWidth(w)
-            sendWidth(paneRaf, 'set-skill-pane-width', w)
-          }}
-          onCommit={(w) => {
-            setSkillPaneWidth(w)
-            void window.mira.command('set-skill-pane-width', { width: w })
-          }}
         />
       )}
     </div>

@@ -37,20 +37,19 @@ export function inputReadiness(opts: {
 /** Whether a tab's view is shown by layout: the active tab, or an underlaid one
  * while the active tab's view covers it. Never while a chrome overlay is open.
  *
- * A waking tab (just materialized, nothing painted yet) stays hidden: its view
- * draws nothing until the page's first paint, so showing it would let whatever
- * sits beneath show through. The chrome draws a spinner in its place, and since
- * it covers nothing yet, `activeHasView` must be false for the others then. */
+ * Once navigation commits, let the active page paint progressively. Keep
+ * other views hidden until the active page is ready to cover them. */
 export function viewShown(opts: {
   isActive: boolean
   underlaid: boolean
   activeHasView: boolean
   overlayOpen: boolean
   waking?: boolean
+  committed?: boolean
 }): boolean {
-  if (opts.overlayOpen || opts.waking) return false
-  if (opts.isActive) return true
-  return opts.underlaid && opts.activeHasView
+  if (opts.overlayOpen) return false
+  if (opts.isActive) return !opts.waking || opts.committed === true
+  return !opts.waking && opts.underlaid && opts.activeHasView
 }
 
 /** Whether the underlays still hold after a layout. They were made to sit under

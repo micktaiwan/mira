@@ -1,4 +1,4 @@
-import { useRef, useState, type DragEvent } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import FolderHeader, { type TabFolder } from './features/tab-folders/FolderHeader'
 import {
   nearestGridTarget,
@@ -11,37 +11,9 @@ import {
   type TabBox
 } from './sidebar-drag'
 
-// One tab as the chrome renders it. Structurally identical to the registry's
-// TabInfo and the pushed TabsState; kept local to the renderer (like App's and
-// Settings' own view models) rather than imported across the preload boundary.
-export interface TabInfo {
-  id: string
-  title: string
-  url: string
-  favicon: string | null
-  /** Lazy-load state: false for an asleep tab (dimmed until first selected). */
-  loaded: boolean
-  /** 'settings' for the internal Settings tab (gear badge), else 'web'. */
-  kind: 'web' | 'settings'
-  /** Pinned: rendered as a compact square in the grid at the head of the strip. */
-  pinned: boolean
-  /** Id of the tab folder this tab is in, or null when loose (in no folder). The
-   * sidebar groups tabs by this into the folders section vs the loose list. */
-  folderId: string | null
-  /** Whether the tab is currently playing sound: shows a speaker icon on the row
-   * (and the pinned square). Live runtime flag, not persisted. */
-  audible: boolean
-  /** Whether the tab's main frame is currently loading. Live runtime flag, not
-   * persisted; drives the toolbar reload spinner. */
-  loading: boolean
-  /** Just woken, not painted yet: main hides its view and the page area shows
-   * a spinner (features/loading/WakingSpinner). */
-  waking?: boolean
-  /** Footprint in bytes of a tab past the heavy-tab threshold (main's
-   * heavy-tabs.ts, sampled once a minute), else null/absent: shows a memory
-   * badge on the row so the user knows which tab to put to sleep. */
-  heavyBytes?: number | null
-}
+import { groupTabs } from './tab-display'
+import type { TabInfo } from '../../preload/index.d'
+export type { TabInfo } from '../../preload/index.d'
 
 /** The memory badge of a heavy tab ("2.3 GB"). Text, not an icon: the number is
  * the information. Hover says what to do about it. */
@@ -341,6 +313,49 @@ export function TabRow({
   )
 }
 
+// Share callbacks across all rows without closing over an old drag target.
+// Only committed renders update these handlers, before any input can arrive.
+interface RowActions {
+  onSelect: (id: string) => void
+  onClose: (id: string) => void
+  onContextMenu: (id: string) => void
+  beginDrag: (id: string) => void
+  setDropOn: (tab: TabInfo, pos: DropPos) => void
+  commitDrop: () => void
+  handleDragEnd: (e: DragEvent<HTMLLIElement>) => void
+}
+
+const SidebarItem = memo(function SidebarItem({
+  tab,
+  active,
+  dragging,
+  dropPos,
+  actions
+}: {
+  tab: TabInfo
+  active: boolean
+  dragging: boolean
+  dropPos: DropPos | null
+  actions: React.RefObject<RowActions>
+}): React.JSX.Element {
+  const Row = tab.pinned ? PinnedSquare : TabRow
+  return (
+    <Row
+      tab={tab}
+      active={active}
+      dragging={dragging}
+      dropPos={dropPos}
+      onSelect={() => actions.current.onSelect(tab.id)}
+      onClose={() => actions.current.onClose(tab.id)}
+      onContextMenu={() => actions.current.onContextMenu(tab.id)}
+      onDragStart={() => actions.current.beginDrag(tab.id)}
+      onDragOver={(pos) => actions.current.setDropOn(tab, pos)}
+      onDrop={() => actions.current.commitDrop()}
+      onDragEnd={(e) => actions.current.handleDragEnd(e)}
+    />
+  )
+})
+
 function Sidebar({
   tabs,
   activeId,
@@ -407,11 +422,8 @@ function Sidebar({
   // loose. Two drag gestures: reorder WITHIN a section (move-tab, full-array
   // index), and move ACROSS sections — dropping a tab on a row of another section,
   // or on a folder header, changes its folder (move-tab-to-folder).
-  const pinnedTabs = tabs.filter((t) => t.pinned)
-  const regularTabs = tabs.filter((t) => !t.pinned)
-  const looseTabs = regularTabs.filter((t) => t.folderId === null)
-  const folderTabsOf = (folderId: string): TabInfo[] =>
-    regularTabs.filter((t) => t.folderId === folderId)
+  const { pinnedTabs, looseTabs, byFolder } = useMemo(() => groupTabs(tabs), [tabs])
+  const folderTabsOf = (folderId: string): TabInfo[] => byFolder.get(folderId) ?? []
 
   const reset = (): void => {
     setDraggingId(null)
@@ -553,22 +565,28 @@ function Sidebar({
     aimAtSlot(target)
   }
 
-  // One tab row, wired to the shared drag state — reused for loose tabs and for
-  // the tabs inside each folder, so both sections share one reorder gesture.
+  const handlers = {
+    onSelect,
+    onClose,
+    onContextMenu,
+    beginDrag,
+    setDropOn,
+    commitDrop,
+    handleDragEnd
+  }
+  const actions = useRef(handlers)
+  useLayoutEffect(() => {
+    actions.current = handlers
+  })
+
   const renderRow = (t: TabInfo): React.JSX.Element => (
-    <TabRow
+    <SidebarItem
       key={t.id}
       tab={t}
       active={t.id === activeId}
       dragging={t.id === draggingId}
       dropPos={dropTarget?.id === t.id && t.id !== draggingId ? dropTarget.pos : null}
-      onSelect={() => onSelect(t.id)}
-      onClose={() => onClose(t.id)}
-      onContextMenu={() => onContextMenu(t.id)}
-      onDragStart={() => beginDrag(t.id)}
-      onDragOver={(pos) => setDropOn(t, pos)}
-      onDrop={commitDrop}
-      onDragEnd={handleDragEnd}
+      actions={actions}
     />
   )
 
@@ -610,21 +628,7 @@ function Sidebar({
             commitDrop()
           }}
         >
-          {pinnedTabs.map((t) => (
-            <PinnedSquare
-              key={t.id}
-              tab={t}
-              active={t.id === activeId}
-              dragging={t.id === draggingId}
-              dropPos={dropTarget?.id === t.id && t.id !== draggingId ? dropTarget.pos : null}
-              onSelect={() => onSelect(t.id)}
-              onContextMenu={() => onContextMenu(t.id)}
-              onDragStart={() => beginDrag(t.id)}
-              onDragOver={(pos) => setDropOn(t, pos)}
-              onDrop={commitDrop}
-              onDragEnd={handleDragEnd}
-            />
-          ))}
+          {pinnedTabs.map(renderRow)}
         </ul>
       )}
       {/* Folders sit between the pinned grid and the loose tabs. Each folder is a

@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { parseMarkdown, type Inline } from './markdown'
 
 // Render markdown as React elements (never innerHTML), so a summary of an
@@ -53,4 +54,4 @@ function MarkdownView({ text }: { text: string }): React.JSX.Element {
   )
 }
 
-export default MarkdownView
+export default memo(MarkdownView)

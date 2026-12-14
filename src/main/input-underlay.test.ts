@@ -49,7 +49,17 @@ describe('viewShown', () => {
 describe('viewShown while waking', () => {
   const base = { isActive: true, underlaid: false, activeHasView: true, overlayOpen: false }
 
-  it('hides an active tab that has not painted yet', () => {
+  it('allows early painting after commit without showing an underlay or covering a palette', () => {
+    const committed = { ...base, waking: true, committed: true }
+    expect(viewShown(committed)).toBe(true)
+    expect(viewShown({ ...committed, overlayOpen: true })).toBe(false)
+    expect(viewShown({ ...committed, isActive: false, underlaid: true })).toBe(false)
+    expect(viewShown({ ...base, isActive: false, underlaid: true, activeHasView: false })).toBe(
+      false
+    )
+  })
+
+  it('hides a tab before its first commit', () => {
     expect(viewShown({ ...base, waking: true })).toBe(false)
     expect(viewShown({ ...base, waking: false })).toBe(true)
   })

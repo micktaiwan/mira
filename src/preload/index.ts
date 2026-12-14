@@ -54,8 +54,12 @@ const mira = {
     ipcRenderer.on('mira:downloads-changed', listener)
     return () => ipcRenderer.removeListener('mira:downloads-changed', listener)
   },
-  // Main pushes this window's tab strip (tabs, active id, panel state) on every
-  // change — the chrome holds no tab state, it just renders what main sends.
+  onPanelWidths: (callback: (widths: unknown) => void): (() => void) => {
+    const listener = (_event: unknown, widths: unknown): void => callback(widths)
+    ipcRenderer.on('mira:panel-widths', listener)
+    return () => ipcRenderer.removeListener('mira:panel-widths', listener)
+  },
+  // Structural changes send the strip. Page events send only changed rows.
   // Returns an unsubscribe function.
   onTabsChanged: (callback: (state: unknown) => void): (() => void) => {
     const listener = (_event: unknown, state: unknown): void => callback(state)

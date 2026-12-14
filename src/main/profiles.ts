@@ -340,6 +340,7 @@ import {
   type InputKind
 } from './input-delivery'
 import { SessionWindowRegistry, firstUserWindow, sessionWindowProfile } from './session-windows'
+import { TabUpdates } from './tab-updates'
 import { inputReadiness, underlaysSurvive, viewShown } from './input-underlay'
 import { locationAuthStatus, requestLocationAuthorization } from './mac-location'
 import { extractionScript, type SkillSource } from './skills'
@@ -562,10 +563,7 @@ interface ProfileWindow {
    * this window, so find-next / find-previous can step it without the chrome
    * resending the text. '' = no active search; cleared by stopFindInPage. */
   findText: string
-  /** Pending debounced strip push (see schedulePush): page events (title /
-   * favicon) fire in bursts, so we coalesce them into one IPC push instead of
-   * re-serializing + re-rendering the sidebar on every one. null when idle. */
-  pushTimer: ReturnType<typeof setTimeout> | null
+  tabUpdates: TabUpdates
   /** Resize-layout throttle (see scheduleLayout): true while inside a ~1-frame
    * window during which further resize events are coalesced. */
   layoutThrottled: boolean
@@ -859,11 +857,11 @@ export class ProfileManager {
    * debugger. Read back by the get-console command; dropped when a tab is torn
    * down. See page-console.ts. */
   private readonly pageConsole = new PageConsoleStore()
-  /** Tabs whose view was just created and has not painted yet. layout keeps
-   * their view hidden (an unpainted view shows what is beneath it) and the chrome
-   * draws a spinner in the page area instead (TabInfo.waking). Tab ids are unique
-   * across windows, so a torn-off tab keeps its entry. */
-  private readonly wakingTabs = new Set<string>()
+  /** A new view stays hidden until commit. After commit it can paint, but
+   * cannot cover a scripted input underlay until dom-ready. Track the owner
+   * contents so a discarded view cannot finish a replacement's wake. */
+  private readonly wakingTabs = new Map<string, WebContents>()
+  private readonly committedTabs = new Set<string>()
   /** Windows currently being closed programmatically by closeProfile (socket/MCP
    * `close-profile`), NOT by a user. A script closing the last profile must not
    * quit the whole app — only a real user close does. Agents wanting to quit call
@@ -2153,7 +2151,7 @@ export class ProfileManager {
       kovaRect: null,
       kovaFocusPending: false,
       findText: '',
-      pushTimer: null,
+      tabUpdates: new TabUpdates(ProfileManager.PUSH_DEBOUNCE_MS),
       layoutThrottled: false,
       layoutPending: false,
       tooltip: null,
@@ -2582,6 +2580,8 @@ export class ProfileManager {
         backgroundThrottling: false
       }
     })
+    // Opaque backing while Chromium prepares the first frame after commit.
+    view.setBackgroundColor('#ffffff')
     pw.window.contentView.addChildView(view)
     pw.views.set(tab.id, view)
 
@@ -2684,7 +2684,8 @@ export class ProfileManager {
     // (a data: URL, no network) instead of the URL. Covers every tab birth: restore,
     // new tab, Cmd+T, open-url, bookmarks, extension createTab, session windows,
     // waking an asleep tab.
-    const blocked = this.proxyBlock(pw.id, tab.url || this.blankPageUrl(pw))
+    const destination = tab.url || this.blankPageUrl(pw)
+    const blocked = this.proxyBlock(pw.id, destination)
     if (blocked) {
       console.error(`[proxy] tab ${tab.id} not loaded: ${blocked}`)
       // The tab keeps the URL it was asked for (mirrorUrl), so nothing is lost on save.
@@ -2701,7 +2702,7 @@ export class ProfileManager {
           : {})
       })
     } else {
-      view.webContents.loadURL(tab.url || this.blankPageUrl(pw))
+      view.webContents.loadURL(destination)
     }
   }
 
@@ -2971,6 +2972,11 @@ export class ProfileManager {
       this.saveTimer = null
     }
     this.deps.persistSessions(this.sessions)
+    if (this.settingsSaveTimer) {
+      clearTimeout(this.settingsSaveTimer)
+      this.settingsSaveTimer = null
+      this.deps.persistSettings(this.appSettings)
+    }
     // Flush every profile whose trails were touched this run (lazily created).
     for (const data of this.dataById.values()) data.flush()
   }
@@ -3379,7 +3385,7 @@ export class ProfileManager {
       // Page events (title / favicon / in-page nav) fire in bursts. Coalesce the
       // strip push and the disk write so a page load is one push + one write,
       // not one per event — both schedulePush and saveSession are debounced.
-      this.schedulePush(pw)
+      this.schedulePush(pw, tabId)
       // Persist url/title/favicon changes so a restart restores the live pages.
       this.saveSession(pw)
       // A navigation (new url) or a title arriving for the current page feeds the
@@ -3547,15 +3553,16 @@ export class ProfileManager {
       const pw = owner()
       pw.state = updateTab(pw.state, tabId, { lastAudibleAt: Date.now() })
       this.saveSession(pw)
-      this.schedulePush(pw)
+      this.schedulePush(pw, tabId)
     })
-    // Main-frame load start/stop drives the toolbar reload spinner (TabInfo.loading,
-    // read live in tabInfos). Push immediately (not debounced) so the spinner
-    // appears the instant a reload/navigation begins and clears the instant it
-    // ends — the renderer holds it visible for a floor duration so a fast reload
-    // is still perceptible.
-    wc.on('did-start-loading', () => this.pushTabs(owner()))
-    wc.on('did-stop-loading', () => this.pushTabs(owner()))
+    // Only the active toolbar needs immediate spinner transitions. A background
+    // restore can start dozens of loads together, so batch those by window.
+    const loadingChanged = (): void => {
+      const pw = owner()
+      this.schedulePush(pw, tabId, pw.state.activeId === tabId)
+    }
+    wc.on('did-start-loading', loadingChanged)
+    wc.on('did-stop-loading', loadingChanged)
     // Status-bar hover readout, browser-style. Two sources merged by reduceHover:
     // Chromium's native update-target-url reports the link under the cursor, and
     // the injected detector (installHoverReporter) reports JS-triggering controls
@@ -3600,7 +3607,10 @@ export class ProfileManager {
       const view = pw.views.get(tabId)
       // Only drop OUR dead view: a tear-off or a re-materialize may already have
       // put a LIVE view under this id, and that one must stay.
-      if (view && !isLiveContents(view.webContents)) pw.views.delete(tabId)
+      if (view && !isLiveContents(view.webContents)) {
+        pw.views.delete(tabId)
+        this.schedulePush(pw, tabId)
+      }
     })
   }
 
@@ -3647,43 +3657,67 @@ export class ProfileManager {
     }
   }
 
-  /** Position the active view below the toolbar, offset right by the tab panel
-   * when it is shown, and hide every inactive view. */
-  /** Mark a freshly materialized tab as waking until its page has something to
-   * show: dom-ready (first paint is close behind), a failed or stopped load (the
-   * error page or a blank one), or the renderer gone. A ceiling keeps a page
-   * that never gets there from staying hidden behind the spinner. */
+  /** A deferred script can hold dom-ready long after the page could paint.
+   * Reveal only the active view at the first main-frame navigation commit.
+   * Keep the existing readiness gate for underlays and the error/timeout fallback. */
   private trackWaking(tabId: string, wc: WebContents): void {
-    this.wakingTabs.add(tabId)
+    this.wakingTabs.set(tabId, wc)
+    this.committedTabs.delete(tabId)
+    const commit = (): void => {
+      if (this.wakingTabs.get(tabId) !== wc) return
+      this.committedTabs.add(tabId)
+      const pw = this.ownerOf(tabId)
+      if (pw?.state.activeId === tabId) this.layout(pw)
+      if (pw) this.schedulePush(pw, tabId)
+    }
     let timer: ReturnType<typeof setTimeout> | null = null
+    const failed = (
+      _event: Electron.Event,
+      code: number,
+      _description: string,
+      _url: string,
+      mainFrame: boolean
+    ): void => {
+      // A subframe failure or a superseded request cannot authorize underlays.
+      if (mainFrame && !isAbortedLoad(code)) done()
+    }
     const done = (): void => {
       if (timer) clearTimeout(timer)
       timer = null
-      if (!this.wakingTabs.delete(tabId)) return
       if (!wc.isDestroyed()) {
+        wc.off('did-navigate', commit)
+        wc.off('destroyed', done)
         wc.off('dom-ready', done)
         wc.off('did-stop-loading', done)
-        wc.off('did-fail-load', done)
+        wc.off('did-fail-load', failed)
         wc.off('render-process-gone', done)
       }
+      if (this.wakingTabs.get(tabId) !== wc) return
+      this.wakingTabs.delete(tabId)
+      const committed = this.committedTabs.delete(tabId)
       const pw = this.ownerOf(tabId)
       if (!pw) return
-      this.layout(pw)
-      this.schedulePush(pw)
+      if ((!committed && pw.state.activeId === tabId) || pw.inputUnderlay.has(tabId)) {
+        this.layout(pw)
+      }
+      if (!committed) this.schedulePush(pw, tabId)
     }
+    wc.once('did-navigate', commit)
     wc.once('dom-ready', done)
     wc.once('did-stop-loading', done)
-    wc.once('did-fail-load', done)
+    wc.on('did-fail-load', failed)
     wc.once('render-process-gone', done)
     wc.once('destroyed', done)
     timer = setTimeout(done, WAKING_MAX_MS)
   }
 
-  private layout(pw: ProfileWindow): void {
+  private layout(pw: ProfileWindow, geometryOnly = false): void {
     if (pw.window.isDestroyed()) return
     // Underlays belong to the active tab they were made under: a tab switch
     // drops them all (underlaysSurvive).
     if (pw.inputUnderlay.size > 0 && !underlaysSurvive(pw.underlayActiveId, pw.state.activeId)) {
+      // A resize may race a tab switch. Hide the previous underlays too.
+      geometryOnly = false
       pw.inputUnderlay.clear()
       pw.underlayActiveId = null
     }
@@ -3716,7 +3750,14 @@ export class ProfileManager {
     // visible — the page stays fullscreen within its shrunk bounds.
     const panelsHidden = pw.panelCollapsed && !pw.skillPane.open
     const fullScreenTabId = panelsHidden ? (pw.htmlFullScreen?.tabId ?? null) : null
-    for (const [id, view] of pw.views) {
+    // Resizing changes no visibility. Only the active view and live input
+    // underlays can need new bounds, regardless of how many tabs are loaded.
+    const ids = geometryOnly ? [pw.state.activeId, ...pw.inputUnderlay] : pw.views.keys()
+    const activeHasView = this.activeCanCoverUnderlay(pw)
+    for (const id of ids) {
+      if (!id) continue
+      const view = pw.views.get(id)
+      if (!view) continue
       // While the palette OR the media gallery is open, every view is hidden so
       // the chrome overlay is visible over what would otherwise be the page (see
       // paletteOpen / mediaGalleryOpen).
@@ -3728,17 +3769,18 @@ export class ProfileManager {
       const shown = viewShown({
         isActive: id === pw.state.activeId,
         underlaid,
-        activeHasView: this.activeHasPaintedView(pw),
+        activeHasView,
         overlayOpen,
-        waking: this.wakingTabs.has(id)
+        waking: this.wakingTabs.has(id),
+        committed: this.committedTabs.has(id)
       })
-      view.setVisible(shown)
+      if (!geometryOnly) view.setVisible(shown)
       // An underlaid tab keeps the plain page bounds: it sits under the active
       // view, live for scripted input, and its own DevTools stays hidden.
       if (shown && !active) view.setBounds(bounds)
       if (active && id === fullScreenTabId) {
         view.setBounds({ x: 0, y: 0, width, height })
-        pw.devtools.get(id)?.setVisible(false)
+        if (!geometryOnly) pw.devtools.get(id)?.setVisible(false)
         continue
       }
       // A tab may have a docked DevTools inspector (bound to its own webContents).
@@ -3749,10 +3791,10 @@ export class ProfileManager {
         const split = dockRight(bounds)
         view.setBounds(split.page)
         devtools.setBounds(split.devtools)
-        devtools.setVisible(true)
+        if (!geometryOnly) devtools.setVisible(true)
       } else {
         if (active) view.setBounds(bounds)
-        devtools?.setVisible(false)
+        if (!geometryOnly) devtools?.setVisible(false)
       }
     }
     this.syncKovaPane(pw)
@@ -3907,11 +3949,17 @@ export class ProfileManager {
     }
   }
 
-  /** Apply a panel-width change: relayout every open window (widths are app-wide)
-   * so the web views follow the drag at once, and persist the settings debounced
-   * so a drag doesn't hammer the disk. */
-  private applyPanelWidths(): void {
-    for (const pw of this.openById.values()) this.layout(pw)
+  /** The dragging chrome already updated CSS. All other windows need the
+   * widths too, including collapsed panels that might open later. */
+  private applyPanelWidths(panel: 'sidebar' | 'pane', sender: ProfileWindow | null): void {
+    const { sidebarWidth, skillPaneWidth } = this.appSettings
+    for (const pw of this.openById.values()) {
+      if (pw.window.isDestroyed()) continue
+      if (pw !== sender) {
+        pw.window.webContents.send('mira:panel-widths', { sidebarWidth, skillPaneWidth })
+      }
+      if (panel === 'sidebar' ? !pw.panelCollapsed : pw.skillPane.open) this.layout(pw, true)
+    }
     if (this.settingsSaveTimer) clearTimeout(this.settingsSaveTimer)
     this.settingsSaveTimer = setTimeout(() => {
       this.settingsSaveTimer = null
@@ -3928,9 +3976,12 @@ export class ProfileManager {
     pw.window.webContents.send('mira:focus-address-bar')
   }
 
-  /** The tab strip augmented with each tab's lazy-load state (loaded vs asleep),
-   * which lives natively — whether a WebContentsView exists — not in the metadata
-   * (see materializeTab). The active tab is always loaded. */
+  /** Do not let an early commit alone authorize an input underlay. */
+  private activeCanCoverUnderlay(pw: ProfileWindow): boolean {
+    const activeId = pw.state.activeId
+    return !!activeId && pw.views.has(activeId) && !this.wakingTabs.has(activeId)
+  }
+
   /** A tab's webContents ONLY if it is still alive. `pw.views` can hold a view
    * whose webContents is already gone: Electron nulls `view.webContents` once the
    * WebContents is destroyed, and a view can die without us removing it (a
@@ -3940,21 +3991,17 @@ export class ProfileManager {
    * the whole browser down. Verified: Mira crashed on this exact line
    * (`isCurrentlyAudible`), 2.7 s after a webContents was destroyed by an
    * OAuth flow. Every live read of a view's webContents goes through here. */
-  /** The active tab is drawn by a native view that has painted: something
-   * opaque sits on top, so an underlay beneath it stays invisible. */
-  private activeHasPaintedView(pw: ProfileWindow): boolean {
-    const activeId = pw.state.activeId
-    return !!activeId && pw.views.has(activeId) && !this.wakingTabs.has(activeId)
-  }
-
   private liveContents(pw: ProfileWindow, tabId: string): WebContents | null {
     const wc = pw.views.get(tabId)?.webContents
     return isLiveContents(wc) ? wc : null
   }
 
-  private tabInfos(pw: ProfileWindow): TabInfo[] {
+  /** The tab strip augmented with each tab's lazy-load state (loaded vs asleep),
+   * which lives natively — whether a WebContentsView exists — not in the metadata
+   * (see materializeTab). The active tab is always loaded. */
+  private tabInfos(pw: ProfileWindow, tabs: TabMeta[] = pw.state.tabs): TabInfo[] {
     const wantsProxy = this.wantsProxy(pw.id)
-    return pw.state.tabs.map((t) => ({
+    return tabs.map((t) => ({
       ...t,
       // Rendered by the chrome (never proxied): a proxied profile only gets data:
       // icons (a restored tab may still carry a remote one from before).
@@ -3979,7 +4026,7 @@ export class ProfileManager {
       // page. Drives the toolbar reload spinner. An asleep tab has no view, so it
       // is never loading. Refreshed by the did-start/did-stop-loading push.
       loading: this.liveContents(pw, t.id)?.isLoadingMainFrame() === true,
-      waking: this.wakingTabs.has(t.id),
+      waking: this.wakingTabs.has(t.id) && !this.committedTabs.has(t.id),
       // Footprint of a tab past the heavy threshold, else null (refreshHeavyTabs).
       heavyBytes: this.heavyTabs.get(t.id) ?? null
     }))
@@ -3990,10 +4037,7 @@ export class ProfileManager {
    * actions call this directly for immediacy; it also cancels any pending
    * debounced push (schedulePush) since it already sends the freshest state. */
   private pushTabs(pw: ProfileWindow): void {
-    if (pw.pushTimer) {
-      clearTimeout(pw.pushTimer)
-      pw.pushTimer = null
-    }
+    pw.tabUpdates.clear()
     if (pw.window.isDestroyed()) return
     pw.window.webContents.send('mira:tabs-changed', {
       tabs: this.tabInfos(pw),
@@ -4049,15 +4093,16 @@ export class ProfileManager {
     this.deps.focusFeed?.publish(this.focusSnapshot())
   }
 
-  /** Debounced strip push for the page-event path (title / favicon / in-page
-   * nav), which fires in bursts. Live title/favicon updates in the sidebar land a
-   * frame or two later, coalesced, instead of one IPC + re-render per event. */
-  private schedulePush(pw: ProfileWindow): void {
-    if (pw.pushTimer) return
-    pw.pushTimer = setTimeout(() => {
-      pw.pushTimer = null
-      this.pushTabs(pw)
-    }, ProfileManager.PUSH_DEBOUNCE_MS)
+  /** Send only live rows affected by page events. Resolve metadata on flush
+   * so removals, transfers and rapid updates cannot resurrect stale rows. */
+  private schedulePush(pw: ProfileWindow, tabId: string, immediate = false): void {
+    pw.tabUpdates.queue(tabId, immediate, (ids) => {
+      if (pw.window.isDestroyed()) return
+      const changed = pw.state.tabs.filter((t) => ids.has(t.id))
+      if (!changed.length) return
+      pw.window.webContents.send('mira:tabs-changed', { changed: this.tabInfos(pw, changed) })
+      if (pw.state.activeId && ids.has(pw.state.activeId)) this.publishFocus()
+    })
   }
 
   /** Throttle resize-driven layout to ~1 frame. Runs immediately on the leading
@@ -4069,7 +4114,7 @@ export class ProfileManager {
       pw.layoutPending = true
       return
     }
-    this.layout(pw)
+    this.layout(pw, true)
     pw.layoutThrottled = true
     setTimeout(() => {
       pw.layoutThrottled = false
@@ -4721,7 +4766,7 @@ export class ProfileManager {
       const view = pw.views.get(id)
       const readiness = inputReadiness({
         isActive: pw.state.activeId === id,
-        activeHasView: !!view && this.activeHasPaintedView(pw),
+        activeHasView: !!view && this.activeCanCoverUnderlay(pw),
         overlayOpen
       })
       let switched = false
@@ -6966,13 +7011,19 @@ export class ProfileManager {
         return { ...this.appSettings }
       },
       setSidebarWidth: (width) => {
-        this.appSettings = withSidebarWidth(this.appSettings, width)
-        this.applyPanelWidths()
+        const next = withSidebarWidth(this.appSettings, width)
+        if (next.sidebarWidth !== this.appSettings.sidebarWidth) {
+          this.appSettings = next
+          this.applyPanelWidths('sidebar', origin === 'ui' ? target : null)
+        }
         return { ...this.appSettings }
       },
       setSkillPaneWidth: (width) => {
-        this.appSettings = withSkillPaneWidth(this.appSettings, width)
-        this.applyPanelWidths()
+        const next = withSkillPaneWidth(this.appSettings, width)
+        if (next.skillPaneWidth !== this.appSettings.skillPaneWidth) {
+          this.appSettings = next
+          this.applyPanelWidths('pane', origin === 'ui' ? target : null)
+        }
         return { ...this.appSettings }
       },
       startTracing: (params) => this.tracingSession.start(parseTraceParams(params)),

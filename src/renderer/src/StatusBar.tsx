@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 
 /** Two-digit clock like Kova's status bar: "17:42". */
 function clockText(d: Date): string {
@@ -21,8 +21,6 @@ function dateText(d: Date): string {
 interface Status {
   memoryText: string
   processes: number | null
-  tabsText: string
-  tabs: { total: number; loaded: number; asleep: number } | null
   /** Cookies the active tab's site holds in its session, or null when no web
    * page is active (empty window / Settings tab). */
   cookies: number | null
@@ -54,8 +52,6 @@ interface Status {
 const EMPTY: Status = {
   memoryText: '',
   processes: null,
-  tabsText: '',
-  tabs: null,
   cookies: null,
   cookieUrl: null,
   mediaCount: null,
@@ -90,8 +86,8 @@ function hostOf(url: string): string {
 const TOOLTIP_DELAY_MS = 150
 
 /** The status bar: bottom strip of the chrome. On the right, tab counts, memory
- * and clock (Kova style). The clock ticks chrome-side; the rest comes from the
- * `get-status` command, so the same numbers are reachable from the socket/MCP.
+ * and clock (Kova style). Counts follow the strip directly. Poll process
+ * memory on a timer only, independently of page and download events.
  * Unlike Kova's "current tab", this reports loaded / total open tabs (asleep
  * ones are lazy-loaded and not yet materialized).
  *
@@ -100,7 +96,17 @@ const TOOLTIP_DELAY_MS = 150
  * native layer always paints on top of the DOM (trap #3 in .claude/rules/main-native-gotchas.md).
  * So the bubble is a transparent overlay WINDOW drawn by main — reached, like
  * every action, through the command registry (show-tooltip / hide-tooltip). */
-export default function StatusBar(): React.JSX.Element {
+function StatusBar({
+  activeId,
+  url,
+  loaded,
+  total
+}: {
+  activeId: string | null
+  url: string
+  loaded: number
+  total: number
+}): React.JSX.Element {
   const [now, setNow] = useState(() => new Date())
   const [status, setStatus] = useState<Status>(EMPTY)
   const [hoverUrl, setHoverUrl] = useState('')
@@ -127,21 +133,36 @@ export default function StatusBar(): React.JSX.Element {
 
   useEffect(() => {
     let alive = true
-    let debounce: ReturnType<typeof setTimeout> | null = null
     const poll = async (): Promise<void> => {
-      const [res, cookieRes, mediaRes, dlRes] = (await Promise.all([
-        window.mira.command('get-status'),
+      const res = (await window.mira.command('get-status')) as {
+        ok: boolean
+        memoryText?: string
+        memory?: { processes: number }
+      }
+      if (!alive || !res.ok) return
+      setStatus((prev) => ({
+        ...prev,
+        memoryText: res.memoryText ?? '',
+        processes: res.memory?.processes ?? null
+      }))
+    }
+    void poll()
+    const id = setInterval(() => void poll(), 5000)
+    return () => {
+      alive = false
+      clearInterval(id)
+    }
+  }, [])
+
+  // Switches and navigation affect the current page statistics. A title
+  // update or a background load does not need another round trip.
+  useEffect(() => {
+    let alive = true
+    const poll = async (): Promise<void> => {
+      const [cookieRes, mediaRes] = (await Promise.all([
         window.mira.command('count-active-cookies'),
-        window.mira.command('get-media-stats'),
-        window.mira.command('get-download-stats')
+        window.mira.command('get-media-stats')
       ])) as [
-        {
-          ok: boolean
-          memoryText?: string
-          memory?: { processes: number }
-          tabsText?: string
-          tabs?: { total: number; loaded: number; asleep: number }
-        },
         { ok: boolean; url?: string | null; count?: number },
         {
           ok: boolean
@@ -149,64 +170,64 @@ export default function StatusBar(): React.JSX.Element {
           text?: string
           downloads?: number
           downloadingSince?: number | null
-        },
-        {
-          ok: boolean
-          active?: number
-          receivedBytes?: number
-          totalBytes?: number
-          unseen?: number
         }
       ]
-      if (!alive || !res.ok) return
-      const totalBytes = dlRes.ok ? (dlRes.totalBytes ?? 0) : 0
-      const receivedBytes = dlRes.ok ? (dlRes.receivedBytes ?? 0) : 0
-      setStatus({
-        memoryText: res.memoryText ?? '',
-        processes: res.memory?.processes ?? null,
-        tabsText: res.tabsText ?? '',
-        tabs: res.tabs ?? null,
+      if (!alive) return
+      setStatus((prev) => ({
+        ...prev,
         cookies: cookieRes.ok ? (cookieRes.count ?? null) : null,
         cookieUrl: cookieRes.ok ? (cookieRes.url ?? null) : null,
         mediaCount: mediaRes.ok ? (mediaRes.count ?? null) : null,
         mediaText: mediaRes.ok ? (mediaRes.text ?? '') : '',
         downloads: mediaRes.ok ? (mediaRes.downloads ?? 0) : 0,
-        downloadingSince: mediaRes.ok ? (mediaRes.downloadingSince ?? null) : null,
-        files: dlRes.ok ? (dlRes.active ?? 0) : 0,
+        downloadingSince: mediaRes.ok ? (mediaRes.downloadingSince ?? null) : null
+      }))
+    }
+    const first = setTimeout(() => void poll(), 300)
+    const id = setInterval(() => void poll(), 5000)
+    return () => {
+      alive = false
+      clearTimeout(first)
+      clearInterval(id)
+    }
+  }, [activeId, url])
+
+  useEffect(() => {
+    let alive = true
+    let debounce: ReturnType<typeof setTimeout> | null = null
+    const poll = async (): Promise<void> => {
+      const res = (await window.mira.command('get-download-stats')) as {
+        ok: boolean
+        active?: number
+        receivedBytes?: number
+        totalBytes?: number
+        unseen?: number
+      }
+      if (!alive || !res.ok) return
+      const totalBytes = res.totalBytes ?? 0
+      const receivedBytes = res.receivedBytes ?? 0
+      setStatus((prev) => ({
+        ...prev,
+        files: res.active ?? 0,
         filePercent:
           totalBytes > 0 ? Math.min(100, Math.round((receivedBytes / totalBytes) * 100)) : null,
-        filesDone: dlRes.ok ? (dlRes.unseen ?? 0) : 0
-      })
+        filesDone: res.unseen ?? 0
+      }))
     }
-    // get-status walks every process (getAppMetrics), so coalesce bursts of tab
-    // changes into a single poll instead of running it per title/favicon update.
-    const pollSoon = (): void => {
+    void poll()
+    const id = setInterval(() => void poll(), 5000)
+    const unsubscribe = window.mira.onDownloadsChanged?.(() => {
       if (debounce) return
       debounce = setTimeout(() => {
         debounce = null
         void poll()
       }, 300)
-    }
-    void poll()
-    // Poll memory on a slow timer; re-poll (debounced) when the tab strip changes
-    // so the tab counts stay live (open / close / wake a tab).
-    const id = setInterval(() => void poll(), 5000)
-    // Feature-detect the preload subscriptions: during dev, React Fast Refresh can
-    // swap in newer renderer code while the window still holds an older preload
-    // bundle (preload only re-runs on a full page reload / window recreation). A
-    // missing method must degrade to a no-op, never blank the whole chrome.
-    const subscribe = (fn?: (cb: () => void) => () => void): (() => void) =>
-      fn ? fn(() => pollSoon()) : () => {}
-    const unsub = subscribe(window.mira.onTabsChanged)
-    // A download starting / progressing / finishing pushes this, so the indicator
-    // updates promptly instead of waiting for the 5s memory tick.
-    const unsubDl = subscribe(window.mira.onDownloadsChanged)
+    })
     return () => {
       alive = false
       clearInterval(id)
       if (debounce) clearTimeout(debounce)
-      unsub()
-      unsubDl()
+      unsubscribe?.()
     }
   }, [])
 
@@ -257,7 +278,6 @@ export default function StatusBar(): React.JSX.Element {
   }
 
   const {
-    tabs,
     processes,
     cookies,
     cookieUrl,
@@ -282,7 +302,7 @@ export default function StatusBar(): React.JSX.Element {
     downloads > 0 && downloadingSince && recNow > downloadingSince
       ? elapsedText(recNow - downloadingSince)
       : '0:00'
-  const tabsDetail = tabs ? `${tabs.loaded} loaded, ${tabs.asleep} asleep` : ''
+  const tabsDetail = `${loaded} loaded, ${total - loaded} asleep`
   const cookieDetail =
     cookies != null && cookieUrl
       ? `${cookies} cookie${cookies === 1 ? '' : 's'} for ${hostOf(cookieUrl)}`
@@ -382,13 +402,13 @@ export default function StatusBar(): React.JSX.Element {
             {`🍪 ${cookies}`}
           </span>
         )}
-        {status.tabsText && (
+        {total > 0 && (
           <span
             className="status-item status-tabs"
             onMouseEnter={(e) => show(e.currentTarget, tabsDetail)}
             onMouseLeave={hide}
           >
-            {status.tabsText}
+            {loaded}/{total}
           </span>
         )}
         {status.memoryText && (
@@ -411,3 +431,5 @@ export default function StatusBar(): React.JSX.Element {
     </div>
   )
 }
+
+export default memo(StatusBar)
