@@ -632,7 +632,7 @@ before concluding.
   tab, and resolves the id across every window, so a `z` tab listed by `mira tabs` is accepted.
 - **Never press `Escape` to dismiss a browser-extension overlay (password-manager autofill popup) inside a modal.** The key reaches the page, which closes the modal itself and drops everything typed in it (a payment-provider verification modal lost its filled form this way, forcing the whole verification again). Dismiss the overlay by clicking a neutral spot inside the modal (its title), or ignore it and continue. After any key press in a modal, re-read the modal before the next step, and guard the read (`document.querySelector('[role=dialog]')?.innerText`): a bare `document.body.innerText` pipeline throws on `undefined` once the modal is gone.
 - **A poll for "step X is ready" must read the modal's own text, not `document.body.innerText`.** The page behind a modal keeps its text (a settings row labelled "Authenticator app" matched a poll meant for the modal's 2FA step and reported ready too early). Scope the check to `[role=dialog]` (or the frame), and prefer an element only the target step has (`mira wait --selector '[role=dialog] input[autocomplete=one-time-code]'`).
-- **`executeJavaScript timed out after 5000ms` on every `exec` right after waking a tab (or after a `location.href=` to an internal host) usually means the host is unreachable, not that Mira is stuck**: the reloaded page never finished loading. Before retrying, check the network path (VPN / private-network client status, then `curl -s -m 5 -o /dev/null -w '%{http_code}\n' <host>`; exit 28 = unreachable) and read the tab's url with `mira tabs`. Reconnect the network, then `mira reload --tab <id>` again.
+- **`executeJavaScript timed out after 5000ms` on every `exec` right after waking a tab (or after a `location.href=` to an internal host) usually means the host is unreachable, not that Mira is stuck**: the reloaded page never finished loading. Before retrying, check the network path (VPN / private-network client status, then `curl -s -m 5 -o /dev/null -w '%{http_code}\n' <host>`; exit 28 = unreachable) and read the tab's url with `mira tabs`. Reconnect the network, then `mira reload --tab <id>` again. When Mira can tell, the timeout message itself now ends with the cause ("the page is still loading" or "the tab shows Mira's error page: the load of <url> failed").
 - **A background tab opened with `mira open -b` can sit on a "Please wait…" interstitial and fall asleep** before it resolves (seen with an email-verification link): `activate-tab` then answers `tab is asleep`. Wake it with `mira reload --tab <id>`, then `mira wait --tab <id> --text <expected text>`; for a one-shot link that may be consumed on load, open it in the foreground (`mira open <url>` without `-b`) instead.
 - **Every tab carries three ages** (columns between the id and the title, in this order): since it
   opened, since it was last visited, since its page last changed — `3d`, `4h`, or `-` when the data
@@ -753,6 +753,13 @@ before concluding.
   human" checkbox — which only the user may tick, so the page was lost until they came back. The
   DOM of the tab as it stands is still readable with `exec`; read
   `new Date(performance.timeOrigin)` alongside it so the answer says how old that state is.
+- **A same-origin `fetch()` that answers HTML where JSON was expected (`Unexpected token '<'`, or a
+  `403` whose body is a `meta refresh` / redirect to a login URL such as `/securityRealm/commenceLogin`)
+  means the tab's SSO session expired.** Read `r.status` and `r.text().slice(0, 200)` before `r.json()`
+  so the failure is named. Re-login in the same tab: `exec "location.href='<login url from the body>'"`,
+  `sleep`, then read `location.href` and `document.title` (an SSO provider that is still signed in
+  bounces back to the app on its own); only then redo the `fetch`. If it stops on a credentials or
+  MFA page, that step is the user's.
 - **A success toast can carry `role="dialog"` too.** After confirming a modal, `wait --selector
   '[role=dialog]' --gone` then waits on the toast ("Member removed"), and while it shows, a `click`
   on a pager button below it fails with `the target is covered`. Wait for the change itself instead

@@ -916,6 +916,24 @@ export class ProfileManager {
    * bug that left a restored local file unreachable). Set on did-fail-load,
    * dropped as soon as the tab commits any non-error navigation. */
   private readonly errorRetryUrl = new Map<string, string>()
+  /** evalInWebContents, but a timeout says what the tab is doing: a page still
+   * loading (unreachable host) or sitting on Mira's error page is the usual
+   * reason an exec never settles, and a bare "timed out" hides it. */
+  private async evalWithLoadDiagnosis(tabId: string, wc: WebContents, code: string): Promise<unknown> {
+    try {
+      return await evalInWebContents(wc, code)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (!/timed out after/.test(message)) throw error
+      const failedUrl = this.errorRetryUrl.get(tabId)
+      let state: string
+      if (failedUrl) state = `the tab shows Mira's error page: the load of ${failedUrl} failed (host unreachable or refused)`
+      else if (wc.isLoading()) state = `the page is still loading (${wc.getURL()}): the host may be unreachable, check the network path and \`curl -m 5\` it`
+      else return Promise.reject(error)
+      throw new Error(`${message}; ${state}`)
+    }
+  }
+
   /** Pending debounced flush of sessions.json (one timer for the whole app, as
    * there is a single file). null when no write is pending. */
   private saveTimer: ReturnType<typeof setTimeout> | null = null
@@ -7415,7 +7433,7 @@ export class ProfileManager {
             const view = pw.views.get(tabId)
             // Via the attached CDP debugger when present — plain executeJavaScript
             // never settles under stealth's debugger (see cdp-eval.ts).
-            if (view) return evalInWebContents(view.webContents, code)
+            if (view) return this.evalWithLoadDiagnosis(tabId, view.webContents, code)
             if (tabId === pw.settingsTabId) throw new Error('not a web page (Settings tab)')
             if (pw.state.tabs.some((t) => t.id === tabId)) {
               // In the strip but no view: discarded/lazy tab. Waking it here would
@@ -7432,7 +7450,7 @@ export class ProfileManager {
         }
         const view = target.views.get(activeId)
         if (!view) throw new Error('no active tab')
-        return evalInWebContents(view.webContents, code)
+        return this.evalWithLoadDiagnosis(activeId, view.webContents, code)
       },
       pressKeyInTab: async (key, tabId, modifiers) => {
         // Reach the tab's OWN webContents (same lookup/errors as exec-js) and
