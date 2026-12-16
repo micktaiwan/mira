@@ -302,6 +302,11 @@ describe('formatConsole', () => {
 })
 
 describe('buildCall — generic passthrough', () => {
+  it('fills activate-tab id from --tab', () => {
+    expect(buildCall('activate-tab', undefined, 'T1')).toEqual({
+      request: { command: 'activate-tab', params: { id: 'T1' } }
+    })
+  })
   it('sends a bare command when there are no params', () => {
     expect(buildCall('focus-app', undefined, null)).toEqual({ request: { command: 'focus-app' } })
   })

@@ -943,6 +943,9 @@ async function main() {
       if (flags.out !== undefined || flags.output !== undefined || flags.path !== undefined) {
         return die('shot: the path is positional, not a flag: `mira shot <path.png> [--full]` (--out is not a flag)', 2)
       }
+      if (typeof positionals[0] === 'string' && positionals[0].startsWith('-') && positionals[0] !== '-') {
+        return die(`shot: the path is positional, not a flag: \`mira shot <path.png> [--full]\` (got "${positionals[0]}")`, 2)
+      }
       const built = buildScreenshot(positionals[0], tabId, {
         full: flags.full === true,
         cwd: process.cwd(),

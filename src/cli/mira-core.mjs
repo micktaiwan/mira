@@ -702,6 +702,10 @@ export function buildCall(command, paramsJson, tabId) {
   if (tabId && TAB_BOUND.has(command) && params.tabId === undefined) {
     params.tabId = tabId
   }
+  // activate-tab names its target `id`, so `--tab <id>` alone would hit `missing "id"`.
+  if (tabId && command === 'activate-tab' && params.id === undefined && params.tabId === undefined) {
+    params.id = tabId
+  }
   const request = Object.keys(params).length > 0 ? { command, params } : { command }
   return { request }
 }
