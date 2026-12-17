@@ -8,7 +8,8 @@
 import { type CommandMap, fail } from './registry'
 import type { CommandContext } from './context'
 import type { CdpModifier } from '../input-keys'
-import { parseClickParams, type ParsedClick } from '../input-mouse'
+import { parseClickParams, parseDragParams, type ParsedClick, type ParsedDrag } from '../input-mouse'
+import { interpretScroll, parseScrollParams, scrollScript } from '../page-scroll'
 
 /** Input capability slice. */
 export interface InputContext {
@@ -17,6 +18,12 @@ export interface InputContext {
    * — a click that lands on a hidden tab is swallowed by Chromium, so it must
    * fail loudly rather than answer ok. Resolves with where it clicked. */
   clickInTab: (click: ParsedClick) => Promise<{ x: number; y: number; target: string }>
+  /** Move the pointer over a target and leave it there (CDP), so hover menus and
+   * tooltips open. Same resolution and errors as clickInTab. */
+  hoverInTab: (target: ParsedClick) => Promise<{ x: number; y: number; target: string }>
+  /** Press on one target, move to another, release. `native` tells whether the
+   * page started an HTML5 drag (dragstart/drop) or followed the pointer itself. */
+  dragInTab: (drag: ParsedDrag) => Promise<{ from: string; to: string; native: boolean }>
   /** Send a real keypress (keyDown+keyUp) to a tab's page. With a `tabId`, the
    * tab is looked up across ALL windows (ids are UUIDs); without one, the target
    * window's active tab. `modifiers` hold ctrl/meta/alt/shift for the press.
@@ -64,6 +71,44 @@ export const inputCommands: CommandMap<CommandContext> = {
     try {
       const { x, y, target } = await ctx.clickInTab(parsed)
       return { ok: true, x, y, target }
+    } catch (error) {
+      return fail(error)
+    }
+  },
+
+  hover: async (ctx, params) => {
+    const parsed = parseClickParams(params)
+    if ('error' in parsed) return { ok: false, error: parsed.error }
+    try {
+      const { x, y, target } = await ctx.hoverInTab(parsed)
+      return { ok: true, x, y, target }
+    } catch (error) {
+      return fail(error)
+    }
+  },
+
+  drag: async (ctx, params) => {
+    const parsed = parseDragParams(params)
+    if ('error' in parsed) return { ok: false, error: parsed.error }
+    try {
+      return { ok: true, ...(await ctx.dragInTab(parsed)) }
+    } catch (error) {
+      return fail(error)
+    }
+  },
+
+  // In-page, not a CDP wheel: it needs no pointer, and it can say how far it went.
+  scroll: async (ctx, params) => {
+    const parsed = parseScrollParams(params)
+    if ('error' in parsed) return { ok: false, error: parsed.error }
+    try {
+      const script = scrollScript(parsed)
+      const raw = parsed.frame
+        ? await ctx.execJsInTab(script, parsed.tabId, parsed.frame)
+        : await ctx.execJsInTab(script, parsed.tabId)
+      const report = interpretScroll(raw)
+      if ('error' in report) return { ok: false, error: report.error }
+      return { ok: true, ...report }
     } catch (error) {
       return fail(error)
     }

@@ -9,14 +9,30 @@
 # nothing, so the app falls through to the default deny rule. The visible symptom was
 # ERR_ADDRESS_UNREACHABLE on every LAN host: macOS logged "local network blocked ...
 # bundle_id: (null)" even though Local Network was toggled on for Mira.
+#
+# Usage: ./bin/build.sh [--no-typecheck]
+#   --no-typecheck  skip tsc, for a machine that cannot run it. Nothing else checks
+#                   the types then.
 set -euo pipefail
+
+typecheck=1
+for arg in "$@"; do
+  case "$arg" in
+    --no-typecheck) typecheck=0 ;;
+    *) echo "build.sh: unknown option: $arg (usage: ./bin/build.sh [--no-typecheck])" >&2; exit 2 ;;
+  esac
+done
 
 cd "$(dirname "$0")/.."
 
 # Typecheck first: build:mac (electron-vite + electron-builder) transpiles with
 # esbuild, which strips types WITHOUT checking them — so a type-broken tree would
-# still package. Gate on tsc so this is always a real, clean build.
-npm run typecheck
+# still package. Gate on tsc so this is a real, clean build unless told otherwise.
+if [ "$typecheck" = 1 ]; then
+  npm run typecheck
+else
+  echo "build.sh: typecheck skipped (--no-typecheck)" >&2
+fi
 
 # Quit the running app first: replacing a bundle that's executing is unreliable.
 #

@@ -7,8 +7,10 @@ import type {
   ClickTarget,
   CommandContext,
   ExtensionInfo,
+  ExternalSchemes,
   FindStopAction,
   ParsedClick,
+  ParsedDrag,
   ProfileInfo,
   ServiceWorkerLogEntry,
   SkillPaneState,
@@ -118,6 +120,7 @@ import {
 } from '../history-store'
 import { registrableDomain } from '../domain'
 import { type PermissionGrant } from '../permission-store'
+import { OPEN_EXTERNAL_SCHEMES, addUserScheme, removeUserScheme } from '../permissions'
 import type { MagnifierState } from '../magnifier'
 import { DownloadTracker, type DownloadRecord } from '../downloads'
 import {
@@ -207,6 +210,8 @@ export interface FakeContext {
   history: () => HistoryEntry[]
   /** Live view of the fake app's web-permission grant log (most-recent-first). */
   permissions: () => PermissionGrant[]
+  /** Live view of the URL schemes the fake user allowed (external-scheme spy). */
+  externalSchemes: () => string[]
   /** find-open pushes to the chrome (find-domain spy). */
   findBarOpens: boolean[]
   /** Every findInPage call, new sessions and steps alike (find-domain spy). */
@@ -233,6 +238,9 @@ export interface FakeContext {
   keyPresses: Array<{ key: string; tabId: string | null; modifiers: string[] | undefined }>
   /** Every click passed to clickInTab (click spy). */
   clicks: ParsedClick[]
+  /** Every hover / drag that reached the context. */
+  hovers: ParsedClick[]
+  drags: ParsedDrag[]
   /** Every by-ref typing passed to typeInTab (type-text spy). */
   typings: Array<{ ref: number | null; text: string; tabId: string | null; frame?: FrameSpec }>
   /** Every wait passed to waitInTab (wait-for spy). */
@@ -347,6 +355,8 @@ export function makeContext(
   const keyPresses: Array<{ key: string; tabId: string | null; modifiers: string[] | undefined }> =
     []
   const clicks: ParsedClick[] = []
+  const hovers: ParsedClick[] = []
+  const drags: ParsedDrag[] = []
   const uploads: UploadRequest[] = []
   const typings: FakeContext['typings'] = []
   const waits: FakeContext['waits'] = []
@@ -390,6 +400,11 @@ export function makeContext(
   const revealedTabs: string[] = []
   const autoSleepCalls: boolean[] = []
   let autoSleep = defaultAutoSleep()
+  let externalSchemes: string[] = []
+  const listExternalSchemes = (): ExternalSchemes => ({
+    builtIn: [...OPEN_EXTERNAL_SCHEMES],
+    added: externalSchemes.slice()
+  })
   // The fake Spaces world: three user desktops on one display (stable fake ids).
   const fakeSpaceIds = [101, 103, 107]
   let windowSpace = 0
@@ -567,13 +582,15 @@ export function makeContext(
     skillPaneWidth: number
     magnifierEnabled: boolean
     autoSleep: AutoSleepSettings
+    externalSchemes: string[]
   } => ({
     homeUrl: state.homeUrl,
     llm: state.llm,
     sidebarWidth: state.sidebarWidth,
     skillPaneWidth: state.skillPaneWidth,
     magnifierEnabled: magnifierEnabled.value,
-    autoSleep
+    autoSleep,
+    externalSchemes
   })
   // Vault (encrypted-profile) state: which fake profiles are encrypted, and which
   // are unlocked this "session". The real ones shell out to hdiutil + fs.
@@ -869,6 +886,13 @@ export function makeContext(
       else delete profile.proxy
       delete profile.proxyInvalid
       return { id, label: profile.label, ...(profile.proxy ? { proxy: profile.proxy } : {}) }
+    },
+    setProfileAgentAccess: (id, allowed) => {
+      const profile = state.profiles.find((p) => p.id === id)
+      if (!profile) throw new Error(`unknown profile: ${id}`)
+      if (allowed) delete profile.closedToAgents
+      else profile.closedToAgents = true
+      return { ...profile }
     },
     getProfileProxy: async (id, url) => {
       const profile = state.profiles.find((p) => p.id === id)
@@ -1342,6 +1366,22 @@ export function makeContext(
       const point =
         click.target.kind === 'point' ? { x: click.target.x, y: click.target.y } : { x: 10, y: 20 }
       return Promise.resolve({ ...point, target: describeClickTarget(click.target) })
+    },
+    hoverInTab: (target: ParsedClick) => {
+      const known = target.tabId === undefined || state.tabs.tabs.some((t) => t.id === target.tabId)
+      if (!known) return Promise.reject(new Error(`unknown tab: ${target.tabId}`))
+      hovers.push(target)
+      return Promise.resolve({ x: 10, y: 20, target: describeClickTarget(target.target) })
+    },
+    dragInTab: (drag: ParsedDrag) => {
+      const known = drag.tabId === undefined || state.tabs.tabs.some((t) => t.id === drag.tabId)
+      if (!known) return Promise.reject(new Error(`unknown tab: ${drag.tabId}`))
+      drags.push(drag)
+      return Promise.resolve({
+        from: describeClickTarget(drag.from.target),
+        to: describeClickTarget(drag.to.target),
+        native: false
+      })
     },
     typeInTab: (ref: number | null, text: string, tabId?: string, frame?: FrameSpec) => {
       // Same tab resolution as clickInTab; the fake has no page, so the ref is
@@ -1860,6 +1900,15 @@ export function makeContext(
       const cleared = state.permissions.length
       state.permissions = []
       return { cleared }
+    },
+    listExternalSchemes,
+    allowExternalScheme: (scheme) => {
+      externalSchemes = addUserScheme(externalSchemes, scheme)
+      return listExternalSchemes()
+    },
+    removeExternalScheme: (scheme) => {
+      externalSchemes = removeUserScheme(externalSchemes, scheme)
+      return listExternalSchemes()
     },
     // Card vaults: in-memory stand-ins for the bw-backed real methods.
     listCardVaults: () =>
@@ -2400,6 +2449,7 @@ export function makeContext(
     bookmarks: () => state.bookmarks,
     history: () => state.history,
     permissions: () => state.permissions,
+    externalSchemes: () => externalSchemes,
     findBarOpens,
     findCalls,
     findStops,
@@ -2413,6 +2463,8 @@ export function makeContext(
     uploads,
     keyPresses,
     clicks,
+    hovers,
+    drags,
     typings,
     waits,
     waitFails,

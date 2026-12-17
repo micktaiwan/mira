@@ -93,7 +93,7 @@ npm run build      # typecheck + build
 npm run typecheck  # tsc, no build
 npm test           # Vitest
 npm run lint / format
-./bin/build.sh     # packaged build + reinstalls the app (quit via the socket → build:mac → relaunch in the background)
+./bin/build.sh     # packaged build + reinstalls the app (quit via the socket → build:mac → relaunch in the background); --no-typecheck skips tsc
 ./bin/release.sh patch  # PUBLISHES an unsigned GitHub release that updates itself (docs/releases.md)
 ```
 

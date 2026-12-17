@@ -54,3 +54,49 @@ describe('request-location-authorization', () => {
     })
   })
 })
+
+describe('external schemes', () => {
+  it('lists the built-in ones apart from the added ones', () => {
+    const { ctx } = makeContext()
+    registry.execute('allow-external-scheme', { scheme: 'Notion' }, ctx)
+    const res = registry.execute('list-external-schemes', {}, ctx)
+    expect(res).toMatchObject({ ok: true, added: ['notion'] })
+    const { builtIn } = res as unknown as { builtIn: string[] }
+    expect(builtIn).toContain('slack')
+    expect(builtIn).not.toContain('notion')
+  })
+
+  it('allows then removes one, returning the resulting list', () => {
+    const { ctx, externalSchemes } = makeContext()
+    expect(registry.execute('allow-external-scheme', { scheme: 'notion://' }, ctx)).toMatchObject({
+      ok: true,
+      added: ['notion']
+    })
+    expect(externalSchemes()).toEqual(['notion'])
+    expect(registry.execute('remove-external-scheme', { scheme: 'notion' }, ctx)).toMatchObject({
+      ok: true,
+      added: []
+    })
+    expect(externalSchemes()).toEqual([])
+  })
+
+  it('refuses a forbidden, invalid or missing scheme', () => {
+    const { ctx, externalSchemes } = makeContext()
+    for (const params of [
+      { scheme: 'file' },
+      { scheme: 'a b' },
+      { scheme: 3 },
+      {},
+      undefined,
+      null
+    ])
+      expect(registry.execute('allow-external-scheme', params, ctx).ok).toBe(false)
+    expect(externalSchemes()).toEqual([])
+  })
+
+  it('refuses to remove a built-in or unknown scheme', () => {
+    const { ctx } = makeContext()
+    expect(registry.execute('remove-external-scheme', { scheme: 'slack' }, ctx).ok).toBe(false)
+    expect(registry.execute('remove-external-scheme', { scheme: 'notion' }, ctx).ok).toBe(false)
+  })
+})

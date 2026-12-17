@@ -31,7 +31,7 @@ export const BOOLEAN_FLAGS = new Set([
   'background',
   // wait: --gone flips the condition (wait for a disappearance).
   'gone',
-  // click: --scroll brings an off-screen target into view before clicking.
+  // click: --scroll centres the target even when it is already reachable.
   'scroll',
   // batch: --keep-going runs every line even after one fails.
   'keep-going',
@@ -76,6 +76,9 @@ export const TAB_BOUND = new Set([
   'download-media',
   'press-key',
   'click',
+  'hover',
+  'drag',
+  'scroll',
   'wait-for',
   'get-console',
   'arm-freeze-probe',
@@ -209,6 +212,9 @@ export function resolveTabId({ flagTab, envTab } = {}) {
 export const SESSION_VERBS = new Set([
   'exec',
   'click',
+  'hover',
+  'drag',
+  'scroll',
   'snap',
   'snapshot',
   'type',
@@ -992,8 +998,9 @@ export function buildWait(tabId, opts = {}) {
 /**
  * click plan: a REAL mouse click (CDP), the missing third pillar next to exec-js
  * and press-key. The target is named by --selector, --text or explicit viewport
- * --at x,y; --nth picks among several matches (1-based), --scroll brings an
- * off-screen target into view rather than clicking into the void.
+ * --at x,y; --nth picks among several matches (1-based). Mira waits for a target
+ * that is not there yet (--timeout, 2 s by default) and scrolls to an off-screen
+ * one; --scroll centres it even when it is already reachable.
  *
  * @param {string|null} tabId
  * @param {{ selector?: unknown, text?: unknown, at?: unknown, nth?: unknown, scroll?: boolean }} opts
@@ -1042,8 +1049,101 @@ export function buildClick(tabId, opts = {}) {
     params.nth = n
   }
   if (opts.scroll === true) params.scroll = true
+  if (opts.timeout !== undefined && opts.timeout !== '') {
+    const ms = Number(opts.timeout)
+    if (!Number.isFinite(ms) || ms < 0) return { error: '--timeout must be a number of ms' }
+    params.timeoutMs = Math.round(ms)
+  }
   if (tabId) params.tabId = tabId
   return { request: { command: 'click', params } }
+}
+
+/**
+ * `mira click` / `mira hover` argv → plan: the same targets, one presses.
+ *
+ * @param {'click'|'hover'} command
+ * @param {string|null} tabId
+ * @param {string[]} positionals
+ * @param {Record<string, string|boolean>} flags
+ * @returns {{ request: {command:string, params:object} } | { error: string }}
+ */
+export function pointerPlan(command, tabId, positionals, flags) {
+  const built = buildClick(tabId, {
+    selector: flags.selector,
+    text: flags.text,
+    ...clickPositional(flags, positionals),
+    nth: flags.nth,
+    scroll: flags.scroll === true,
+    timeout: flags.timeout
+  })
+  if ('error' in built) return { error: built.error.replace(/^click /, `${command} `) }
+  return { request: { command, params: built.request.params } }
+}
+
+/**
+ * `mira drag <from> <to>`: each end is written like `upload --click` (x,y | snap
+ * ref | css | text).
+ *
+ * @param {string|null} tabId
+ * @param {string[]} positionals
+ * @returns {{ request: {command:string, params:object} } | { error: string }}
+ */
+export function buildDrag(tabId, positionals) {
+  if (positionals.length !== 2) {
+    return { error: 'drag needs <from> <to>, each x,y | snap ref | css selector | visible text (quote it)' }
+  }
+  const ends = positionals.map((p) => uploadClickTarget({ click: p }))
+  for (const end of ends) if (!end || 'error' in end) return end ?? { error: 'drag: empty target' }
+  const params = { from: ends[0], to: ends[1] }
+  if (tabId) params.tabId = tabId
+  return { request: { command: 'drag', params } }
+}
+
+/**
+ * `mira scroll [up|down|left|right|top|bottom] [px]`, with an optional target
+ * (--selector / --text / --ref / --at). A target alone is brought into view; with
+ * a direction, it names the box to scroll.
+ *
+ * @param {string|null} tabId
+ * @param {string[]} positionals
+ * @param {Record<string, string|boolean>} flags
+ * @returns {{ request: {command:string, params:object} } | { error: string }}
+ */
+export function buildScroll(tabId, positionals, flags) {
+  const params = {}
+  const named = ['selector', 'text', 'ref', 'at'].some((k) => flags[k] !== undefined)
+  if (named) {
+    const target = buildClick(null, {
+      selector: flags.selector,
+      text: flags.text,
+      ref: flags.ref,
+      at: flags.at
+    })
+    if ('error' in target) return { error: target.error.replace(/^click /, 'scroll ') }
+    Object.assign(params, target.request.params)
+  }
+  const [direction, amount] = positionals
+  if (direction !== undefined) params.direction = direction
+  else if (!named) params.direction = 'down'
+  if (amount !== undefined) {
+    const px = Number(amount)
+    if (!Number.isFinite(px) || px <= 0) return { error: `scroll wants a number of pixels (got "${amount}")` }
+    params.amount = px
+  }
+  if (tabId) params.tabId = tabId
+  return { request: { command: 'scroll', params } }
+}
+
+/** One line saying what a scroll did, and whether there is more to see.
+ *
+ * @param {{ moved?: {x:number,y:number}, box?: string, y?: number, height?: number, atTop?: boolean, atBottom?: boolean }} r
+ * @returns {string}
+ */
+export function formatScroll(r) {
+  const moved = r.moved ?? { x: 0, y: 0 }
+  const by = moved.x === 0 && moved.y === 0 ? 'did not move' : `moved ${moved.x},${moved.y}px`
+  const where = r.atBottom ? 'at the bottom' : r.atTop ? 'at the top' : `at ${r.y} of ${r.height}px`
+  return `${r.box ?? 'page'} ${by}, ${where}`
 }
 
 /** The click target from a command line: `--ref`, `--at`, or the positional —
@@ -1311,13 +1411,12 @@ function buildLineRequestRaw(argv, env) {
       return buildPress(positionals[0], tabId, modifiers)
     }
     case 'click':
-      return buildClick(tabId, {
-        selector: flags.selector,
-        text: flags.text,
-        ...clickPositional(flags, positionals),
-        nth: flags.nth,
-        scroll: flags.scroll === true
-      })
+    case 'hover':
+      return pointerPlan(command, tabId, positionals, flags)
+    case 'drag':
+      return buildDrag(tabId, positionals)
+    case 'scroll':
+      return buildScroll(tabId, positionals, flags)
     case 'snap':
     case 'snapshot':
       return { request: buildSnapshot(tabId) }
@@ -1668,6 +1767,9 @@ export const FRAME_COMMANDS = new Set([
   'exec-js',
   'snapshot',
   'click',
+  'hover',
+  'drag',
+  'scroll',
   'type-text',
   'select-option',
   'wait-for',

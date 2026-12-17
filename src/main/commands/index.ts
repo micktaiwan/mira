@@ -61,6 +61,7 @@ import { tabFileCommands } from './tab-file'
 import { tabsCommands } from './tabs'
 import { terminalCwdCommands } from './terminal-cwd'
 import { proxyCommands } from './proxy'
+import { agentAccessCommands } from './agent-access'
 import { themeCommands } from './themes'
 import { toastCommands } from './toast'
 import { tooltipCommands } from './tooltip'
@@ -128,7 +129,7 @@ export type { LoginFillContext, FillCandidateInfo, FillResult } from './login-fi
 export type { HistoryEntry } from '../history-store'
 export type { InputContext, PressKeyParams } from './input'
 export type { SnapshotContext } from './snapshot'
-export type { ParsedClick, ClickTarget, ClickPoint, CdpMouseEvent } from '../input-mouse'
+export type { ParsedClick, ParsedDrag, ClickTarget, ClickPoint, CdpMouseEvent } from '../input-mouse'
 export {
   parseClickParams,
   clickTargetScript,
@@ -145,7 +146,7 @@ export type { PaletteEntry, PaletteGroup, PaletteState } from '../palette'
 export type { PaneContext, SkillPaneState } from './pane'
 export { closedSkillPane } from './pane'
 export { formatMemory, formatTabs } from './status'
-export type { PermissionContext } from './permissions'
+export type { PermissionContext, ExternalSchemes } from './permissions'
 export type { PermissionGrant } from '../permission-store'
 export type { ProfileContext } from './profiles'
 export { rootDomainUrl } from './root-domain'
@@ -180,6 +181,7 @@ export type { TabMenuContext } from './tab-menu'
 export type { TabsContext, TabInfo, TabKind } from './tabs'
 export type { TerminalCwdContext } from './terminal-cwd'
 export type { ProxyContext, ProfileProxyReport } from './proxy'
+export type { AgentAccessContext } from './agent-access'
 export type { ThemeContext } from './themes'
 export type { Theme, ThemeInput } from '../theme-store'
 export type { ToastContext } from './toast'
@@ -275,6 +277,7 @@ export function createCommandRegistry(): CommandRegistry {
     ...tabsCommands,
     ...terminalCwdCommands,
     ...proxyCommands,
+    ...agentAccessCommands,
     ...themeCommands,
     ...toastCommands,
     ...tooltipCommands,

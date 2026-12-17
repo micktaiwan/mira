@@ -472,6 +472,7 @@ app.whenReady().then(async () => {
     initialLlm: initialSettings.llm,
     magnifierEnabled: initialSettings.magnifierEnabled,
     autoSleep: initialSettings.autoSleep,
+    externalSchemes: initialSettings.externalSchemes,
     preloadPath,
     userDataDir: app.getPath('userData'),
     ...(process.platform === 'linux' ? { icon } : {}),
@@ -722,14 +723,15 @@ app.whenReady().then(async () => {
   commandSocket = startCommandSocket(
     SOCKET_PATH,
     registry,
-    () => profiles.contextForFocused(),
+    () => profiles.contextForSocket(),
     undefined,
     focusFeed,
     (record) => {
       const entry = { ...record, at: Date.now() }
       lastCommand.record(entry)
       appendFile(commandLogPath, `${formatCommandEntry(entry)}\n`).catch(() => {})
-    }
+    },
+    () => profiles.agentScope()
   )
   console.log(`[mira] control socket listening on ${SOCKET_PATH}`)
 

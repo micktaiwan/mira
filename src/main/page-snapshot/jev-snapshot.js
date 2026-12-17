@@ -1,6 +1,8 @@
-// Vendored VERBATIM from browser-use/jev-ultrafast @ 1231850 (jev_ultrafast/snapshot.js),
+// Vendored from browser-use/jev-ultrafast @ 1231850 (jev_ultrafast/snapshot.js),
 // MIT License, Copyright (c) 2026 Browser Use — see ./LICENSE-jev-ultrafast.
-// Do not edit: Mira's own logic wraps this expression in ./page-snapshot.ts.
+// One change from upstream: open shadow roots are read too, through the deepRoots /
+// deepAll / deepClosest helpers (../deep-dom.ts) that page-snapshot.ts puts in scope
+// before evaluating this expression. Keep any other logic out of this file.
 (() => {
   if (!document.body) return null;
   const cache = window.__jevFast ||= {ids:new WeakMap(), nodes:new Map(), next:1};
@@ -10,17 +12,20 @@
   };
   for (const [id,e] of cache.nodes) if (!e.isConnected) cache.nodes.delete(id);
   const safe = e => !['password','file','hidden'].includes(e.type);
-  const visible = e => !e.closest('[aria-hidden="true"],[inert]') &&
+  const visible = e => !deepClosest(e,'[aria-hidden="true"],[inert]') &&
     e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true});
+  // What an element renders: its shadow tree, or the nodes assigned to a slot.
+  const kids = e => e.shadowRoot ? [...e.shadowRoot.childNodes] :
+    e.tagName==='SLOT' ? e.assignedNodes({flatten:true}) : [...e.childNodes];
   const name = (e,seen=new Set()) => {
-    if (!e || seen.has(e)) return '';
+    if (!e || seen.has(e) || e.tagName==='STYLE' || e.tagName==='SCRIPT') return '';
     seen.add(e);
     const referenced=(e.getAttribute('aria-labelledby')||'').split(/\s+/)
-      .map(id=>name(document.getElementById(id),seen)).filter(Boolean).join(' ');
+      .map(id=>name(e.getRootNode().getElementById?.(id),seen)).filter(Boolean).join(' ');
     return referenced || e.getAttribute('aria-label') ||
       [...(e.labels||[])].map(l=>name(l,seen)).filter(Boolean).join(' ') ||
       (['button','submit','reset'].includes(e.type) ? e.value : '') || e.getAttribute('alt') ||
-      (e.tagName==='INPUT' ? '' : [...e.childNodes].map(n=>n.nodeType===3 ? n.textContent :
+      (e.tagName==='INPUT' ? '' : kids(e).map(n=>n.nodeType===3 ? n.textContent :
         n.nodeType===1 && n.getAttribute('aria-hidden')!=='true' ? name(n,seen) : '').join(' ').trim()) ||
       e.getAttribute('title') || e.getAttribute('placeholder') || '';
   };
@@ -45,7 +50,7 @@
     return null;
   };
   cache.pageKey=()=>[performance.timeOrigin,location.href,scrollX,scrollY,innerWidth,innerHeight,
-    [...document.querySelectorAll('input,textarea,select')].filter(safe)
+    deepAll('input,textarea,select').filter(safe)
       .map(e=>[identity(e),e.value,e.checked,e.selectedIndex,e.disabled,e.readOnly])];
   cache.guard=e=>{
     if (!e?.isConnected || !visible(e)) return null;
@@ -56,8 +61,8 @@
       e.getAttribute('href'),scope?.innerText?.slice(0,6000)||''];
   };
   const actions=[];
-  for (const e of document.querySelectorAll(selector)) {
-    if (!safe(e) || !visible(e) || e.matches(':disabled') || e.closest('[aria-disabled="true"]')) continue;
+  for (const e of deepAll(selector)) {
+    if (!safe(e) || !visible(e) || e.matches(':disabled') || deepClosest(e,'[aria-disabled="true"]')) continue;
     const r=e.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2, rname=role(e);
     if (!rname || r.width<=0 || r.height<=0 || x<0 || y<0 || x>=innerWidth || y>=innerHeight) continue;
     if (rname==='gridcell' && e.querySelector('button,[role="button"]')) continue;
@@ -82,15 +87,17 @@
       if (editable) actions.push({...base,kind:'click',value,label:'Open '+base.label});
     }
   }
-  const words=[], walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
-  const range=document.createRange(); let node,length=0;
-  while ((node=walker.nextNode()) && length<6000) {
-    const value=node.textContent.trim(), parent=node.parentElement;
+  const words=[], range=document.createRange(); let node,length=0;
+  for (const root of deepRoots()) {
+   const walker=document.createTreeWalker(root===document?document.body:root,NodeFilter.SHOW_TEXT);
+   while (length<6000 && (node=walker.nextNode())) {
+    const value=node.textContent.trim(), parent=node.parentElement||node.getRootNode().host;
     if (!value || !parent || parent.closest('script,style,noscript,template') || !visible(parent)) continue;
     range.selectNodeContents(node); const r=range.getBoundingClientRect();
     if (r.width>0 && r.height>0 && r.bottom>0 && r.top<innerHeight && r.right>0 && r.left<innerWidth) {
       words.push(value); length+=value.length;
     }
+   }
   }
   const text=words.join('\n').slice(0,6000), height=document.documentElement.scrollHeight;
   const page_key=cache.pageKey(), guards={};

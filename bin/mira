@@ -58,7 +58,13 @@
 //                                   --at x,y is then in the frame's own coordinates)
 //   mira press <key> [--mod a,b]    send a real keypress (e.g. e, Enter, ArrowDown)
 //   mira click --selector <css>|--text <str>|--at <x,y>   a REAL mouse click (CDP), not a synthetic MouseEvent
-//                                   (--nth <n>: pick among several matches, 1-based; --scroll: scroll it in view first)
+//                                   (--nth <n>: pick among several matches, 1-based. Waits up to --timeout <ms>, 2000 by
+//                                    default, for the target to show up, and scrolls to it when it is off screen)
+//   mira hover <same targets>       move the pointer there and leave it: hover menus, tooltips
+//   mira drag <from> <to>           press, move, release; each end: x,y | snap ref | css | "visible text"
+//   mira scroll [up|down|left|right|top|bottom] [px]   scroll the page, or the pane that really scrolls;
+//                                   says how far it went and whether the end is reached (default: down, one screen)
+//                                   (--selector/--text/--ref alone: bring it into view; with a direction: scroll ITS box)
 //   mira snap                       the page as a numbered table of what it lets you do + its visible text
 //   mira click <ref>                click element [ref] from the last snap (also --ref <n>)
 //   mira type <ref> <text>          replace the text of field [ref] (real click + CDP text insertion)
@@ -151,10 +157,12 @@ import {
   resolveTimeoutMs,
   background,
   resolveNavTarget,
-  buildClick,
+  buildDrag,
+  buildScroll,
+  formatScroll,
+  pointerPlan,
   buildWait,
   buildSnapshot,
-  clickPositional,
   buildType,
   typePlan,
   buildSelect,
@@ -804,21 +812,38 @@ async function main() {
       // A real CDP mouse click. The target is resolved INSIDE the page (css
       // selector / visible text / raw viewport coordinates), then clicked at its
       // centre — no hand-built MouseEvent, which real apps ignore anyway.
-      const built = applyFrame(
-        buildClick(tabId, {
-          selector: flags.selector,
-          text: flags.text,
-          ...clickPositional(flags, positionals),
-          nth: flags.nth,
-          scroll: flags.scroll === true
-        }),
-        flags.frame
-      )
+      const built = applyFrame(pointerPlan('click', tabId, positionals, flags), flags.frame)
       if ('error' in built) return die(built.error, 2)
       return send(built.request, {
         json,
         pretty: (r) => `clicked ${r.target ?? 'point'} at ${r.x},${r.y}`
       })
+    }
+
+    case 'hover': {
+      // Same targets as click, no press: opens a hover menu or a tooltip, which
+      // stays until the next pointer command.
+      const built = applyFrame(pointerPlan('hover', tabId, positionals, flags), flags.frame)
+      if ('error' in built) return die(built.error, 2)
+      return send(built.request, {
+        json,
+        pretty: (r) => `hovering ${r.target ?? 'point'} at ${r.x},${r.y}`
+      })
+    }
+
+    case 'drag': {
+      const built = applyFrame(buildDrag(tabId, positionals), flags.frame)
+      if ('error' in built) return die(built.error, 2)
+      return send(built.request, {
+        json,
+        pretty: (r) => `dragged ${r.from} to ${r.to}${r.native ? ' (HTML5 drag)' : ''}`
+      })
+    }
+
+    case 'scroll': {
+      const built = applyFrame(buildScroll(tabId, positionals, flags), flags.frame)
+      if ('error' in built) return die(built.error, 2)
+      return send(built.request, { json, pretty: formatScroll })
     }
 
     case 'snap':

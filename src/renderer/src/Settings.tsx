@@ -20,6 +20,8 @@ interface Profile {
   proxy?: string
   /** A stored proxy Mira cannot honor (raw value): the profile is blocked. */
   proxyInvalid?: string
+  /** Closed to programs: the control socket refuses to touch this profile. */
+  closedToAgents?: boolean
   open: boolean
 }
 
@@ -252,6 +254,7 @@ function ProfileRow({
   onSetTheme,
   onSetTerminalCwd,
   onSetProxy,
+  onSetAgentAccess,
   onOpen,
   onEncrypt,
   onUnlock,
@@ -272,6 +275,8 @@ function ProfileRow({
   onSetTerminalCwd: (cwd: string) => void
   /** Commit the proxy ('' = back to a direct connection). */
   onSetProxy: (proxy: string) => void
+  /** Let agents use this profile (true) or keep them out of it (false). */
+  onSetAgentAccess: (allowed: boolean) => void
   onOpen: () => void
   onEncrypt: () => void
   onUnlock: () => void
@@ -425,6 +430,17 @@ function ProfileRow({
           title="The folder the side terminal (claude) starts in. Applies to the next one opened."
         />
       </div>
+      <label
+        className="profile-terminal-cwd"
+        title="When off, no agent or script can read or drive this profile's tabs, cookies or history through Mira. You use it as usual."
+      >
+        <span className="profile-terminal-cwd-label">Agents can use it</span>
+        <input
+          type="checkbox"
+          checked={!profile.closedToAgents}
+          onChange={(e) => onSetAgentAccess(e.target.checked)}
+        />
+      </label>
       {/* The default profile runs on Electron's default session, which Mira never
           proxies: the field only exists on the other profiles. */}
       {profile.id !== 'default' && (
@@ -787,6 +803,11 @@ function ProfilesSection(): React.JSX.Element {
     setError(res.ok ? null : String(res.error))
   }
 
+  const setAgentAccess = async (id: string, allowed: boolean): Promise<void> => {
+    const res = await run('set-profile-agent-access', { id, allowed })
+    setError(res.ok ? null : String(res.error))
+  }
+
   const create = async (): Promise<void> => {
     const res = await run('create-profile')
     if (!res.ok) setError(String(res.error))
@@ -845,6 +866,7 @@ function ProfilesSection(): React.JSX.Element {
             onSetTheme={(themeId) => void setTheme(p.id, themeId)}
             onSetTerminalCwd={(cwd) => void setTerminalCwd(p.id, cwd)}
             onSetProxy={(proxy) => void setProxy(p.id, proxy)}
+            onSetAgentAccess={(allowed) => void setAgentAccess(p.id, allowed)}
             onOpen={() => open(p.id)}
             onEncrypt={() => setDialog({ mode: 'encrypt', profile: p })}
             onUnlock={() => setDialog({ mode: 'unlock', profile: p })}
@@ -1154,10 +1176,63 @@ interface PermissionGrant {
   count: number
 }
 
-/** The "Permissions" sub-section: the log of what Mira granted to which site.
- * Mira grants every web permission automatically (personal browser, single
- * trusted user), so this is a transparency view, not a toggle list — it shows
- * what has actually been used, newest first, and can be cleared. */
+/** The URL schemes the user allowed pages to open in another app, each with a
+ * button to take it back. The built-in ones are only named: they are in the code. */
+function ExternalSchemes(): React.JSX.Element {
+  const [builtIn, setBuiltIn] = useState<string[]>([])
+  const [added, setAdded] = useState<string[]>([])
+
+  const show = (res: Awaited<ReturnType<typeof run>>): void => {
+    if (!res.ok) return
+    setBuiltIn((res.builtIn as string[]) ?? [])
+    setAdded((res.added as string[]) ?? [])
+  }
+
+  useEffect(() => {
+    const load = async (): Promise<void> => show(await run('list-external-schemes'))
+    void load()
+    // Same ping as the grant log: main also sends it when this list changes.
+    return window.mira.onPermissionsChanged(load)
+  }, [])
+
+  const remove = async (scheme: string): Promise<void> =>
+    show(await run('remove-external-scheme', { scheme }))
+
+  return (
+    <>
+      <h3>Links to other apps</h3>
+      <p className="settings-hint">
+        Sites can open these links in another app without asking, in every profile. Always allowed:{' '}
+        {builtIn.join(', ')}.
+      </p>
+      {added.length === 0 ? (
+        <p className="settings-hint">You have not allowed any other link type.</p>
+      ) : (
+        <ul className="permission-list">
+          {added.map((scheme) => (
+            <li key={scheme} className="permission-row">
+              <span className="permission-kind">{scheme}</span>
+              <span className="permission-origin" />
+              <button
+                className="btn btn-ghost"
+                aria-label={`Remove ${scheme}`}
+                onClick={() => void remove(scheme)}
+              >
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  )
+}
+
+/** The "Permissions" sub-section: the links pages may open in another app, then the
+ * log of what Mira granted to which site. Mira grants nearly every web permission
+ * automatically (personal browser, single trusted user), so the log is a
+ * transparency view, not a toggle list — it shows what has actually been used,
+ * newest first, and can be cleared. */
 function PermissionsSection(): React.JSX.Element {
   const [grants, setGrants] = useState<PermissionGrant[]>([])
 
@@ -1179,9 +1254,12 @@ function PermissionsSection(): React.JSX.Element {
 
   return (
     <div className="settings-section">
+      <ExternalSchemes />
+      <h3>Granted permissions</h3>
       <p className="settings-hint">
-        Mira grants every site permission automatically (geolocation, notifications, …). This is the
-        record of what was granted, so nothing happens invisibly.
+        Mira grants site permissions automatically (geolocation, notifications, …), except reading
+        the clipboard and opening an app you have not allowed. This is the record of what was
+        granted, so nothing happens invisibly.
       </p>
       {grants.length > 0 && (
         <div className="settings-section-head">

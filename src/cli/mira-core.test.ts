@@ -1126,3 +1126,36 @@ describe('frames: --frame, mira frames, upload --click', () => {
     expect(buildLineRequest(['reload', '--frame', '1'], env)).toHaveProperty('error')
   })
 })
+
+describe('hover, drag, scroll', () => {
+  it('maps argv to requests, in a batch too', async () => {
+    const { buildLineRequest, formatScroll } = await import('./mira-core.mjs')
+    const env = { tabId: 't', cwd: '/w', home: '/h' }
+    expect(buildLineRequest(['hover', '--text', 'Menu'], env)).toEqual({
+      request: { command: 'hover', params: { text: 'Menu', tabId: 't' } }
+    })
+    expect(buildLineRequest(['click', '4', '--timeout', '500'], env)).toEqual({
+      request: { command: 'click', params: { ref: 4, timeoutMs: 500, tabId: 't' } }
+    })
+    expect(buildLineRequest(['drag', '#card', 'Done', '--frame', '1'], env)).toEqual({
+      request: {
+        command: 'drag',
+        params: { from: { selector: '#card' }, to: { text: 'Done' }, tabId: 't', frame: 1 }
+      }
+    })
+    expect(buildLineRequest(['drag', '#card'], env)).toHaveProperty('error')
+    expect(buildLineRequest(['scroll'], env)).toEqual({
+      request: { command: 'scroll', params: { direction: 'down', tabId: 't' } }
+    })
+    expect(buildLineRequest(['scroll', 'up', '200', '--selector', '.list'], env)).toEqual({
+      request: { command: 'scroll', params: { selector: '.list', direction: 'up', amount: 200, tabId: 't' } }
+    })
+    expect(buildLineRequest(['scroll', '--text', 'Invoices'], env)).toEqual({
+      request: { command: 'scroll', params: { text: 'Invoices', tabId: 't' } }
+    })
+    expect(buildLineRequest(['scroll', 'down', 'far'], env)).toHaveProperty('error')
+    expect(formatScroll({ moved: { x: 0, y: 0 }, box: 'page', y: 9, atBottom: true })).toBe(
+      'page did not move, at the bottom'
+    )
+  })
+})

@@ -6,11 +6,23 @@
 // Settings, and pilotable from the socket / MCP) and clearing that log. The log
 // algebra is pure and tested in src/main/permission-store.ts; this file is only
 // the thin command layer.
+//
+// Second subject: the URL schemes a page may open in another app (claap:, notion:…).
+// Some are built in, the rest is a list the user grows by answering a prompt; the
+// bus reads and edits that list. The rules are pure, in src/main/permissions.ts.
 
 import { type CommandMap, fail } from './registry'
 import type { CommandContext } from './context'
 import type { PermissionGrant } from '../permission-store'
 import type { LocationAuthStatus } from '../geolocation'
+
+/** The schemes pages may open in another app, by where they come from. */
+export interface ExternalSchemes {
+  /** Hard-coded in Mira (permissions.ts): always allowed, not removable. */
+  builtIn: string[]
+  /** Allowed by the user, for every profile. */
+  added: string[]
+}
 
 /** Permissions capability slice: read and clear the app-wide grant log, and the
  * macOS location primitives Electron itself does not expose — read the OS
@@ -28,7 +40,15 @@ export interface PermissionContext {
   /** Fire the native macOS location prompt (no-op unless not-determined); returns
    * the resulting status. */
   requestLocationAuthorization: () => LocationAuthStatus
+  /** The schemes that open another app without asking. */
+  listExternalSchemes: () => ExternalSchemes
+  /** Allow a scheme for good. Throws on an invalid or forbidden one. */
+  allowExternalScheme: (scheme: unknown) => ExternalSchemes
+  /** Take back a scheme the user added. Throws when there is nothing to remove. */
+  removeExternalScheme: (scheme: unknown) => ExternalSchemes
 }
+
+const schemeParam = (params: unknown): unknown => (params as { scheme?: unknown } | null)?.scheme
 
 export const permissionCommands: CommandMap<CommandContext> = {
   'list-permissions': (ctx) => {
@@ -75,6 +95,24 @@ export const permissionCommands: CommandMap<CommandContext> = {
   'request-location-authorization': (ctx) => {
     try {
       return { ok: true, status: ctx.requestLocationAuthorization() }
+    } catch (error) {
+      return fail(error)
+    }
+  },
+
+  'list-external-schemes': (ctx) => ({ ok: true, ...ctx.listExternalSchemes() }),
+
+  'allow-external-scheme': (ctx, params) => {
+    try {
+      return { ok: true, ...ctx.allowExternalScheme(schemeParam(params)) }
+    } catch (error) {
+      return fail(error)
+    }
+  },
+
+  'remove-external-scheme': (ctx, params) => {
+    try {
+      return { ok: true, ...ctx.removeExternalScheme(schemeParam(params)) }
     } catch (error) {
       return fail(error)
     }

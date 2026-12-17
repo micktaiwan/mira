@@ -32,6 +32,8 @@
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 
+#import "sheet-return.h"
+
 // Toggled from the main thread (Electron main = AppKit main thread); the swizzled
 // methods also run on the main thread, so a plain BOOL needs no synchronization.
 static BOOL gSuppressActivation = NO;
@@ -153,6 +155,14 @@ static napi_value SetActivationObserver(napi_env env, napi_callback_info info) {
   return out;
 }
 
+// installSheetReturnFix(): see sheet-return.h.
+static napi_value InstallSheetReturnFix(napi_env env, napi_callback_info info) {
+  MiraInstallSheetReturnFix();
+  napi_value out;
+  napi_get_boolean(env, true, &out);
+  return out;
+}
+
 static napi_value Init(napi_env env, napi_value exports) {
   InstallSwizzle();
   napi_value fnSet;
@@ -163,6 +173,10 @@ static napi_value Init(napi_env env, napi_value exports) {
   napi_create_function(env, "setActivationObserver", NAPI_AUTO_LENGTH, SetActivationObserver, NULL,
                        &fnObserve);
   napi_set_named_property(env, exports, "setActivationObserver", fnObserve);
+  napi_value fnSheet;
+  napi_create_function(env, "installSheetReturnFix", NAPI_AUTO_LENGTH, InstallSheetReturnFix, NULL,
+                       &fnSheet);
+  napi_set_named_property(env, exports, "installSheetReturnFix", fnSheet);
   return exports;
 }
 

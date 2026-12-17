@@ -82,6 +82,7 @@ function setup(): {
       label: id,
       ...(proxy ? { proxy } : {})
     }),
+    setProfileAgentAccess: (id: string) => ({ id, label: id }),
     getProfileProxy: async (id: string, url: string) => ({
       id,
       proxy: null,
@@ -99,7 +100,8 @@ function setup(): {
       sidebarWidth: 240,
       skillPaneWidth: 360,
       magnifierEnabled: false,
-      autoSleep: { enabled: true, idleHours: 12 }
+      autoSleep: { enabled: true, idleHours: 12 },
+      externalSchemes: []
     }),
     setLlmConfig: (llm) => ({
       homeUrl: 'home',
@@ -107,7 +109,8 @@ function setup(): {
       sidebarWidth: 240,
       skillPaneWidth: 360,
       magnifierEnabled: false,
-      autoSleep: { enabled: true, idleHours: 12 }
+      autoSleep: { enabled: true, idleHours: 12 },
+      externalSchemes: []
     }),
     setSidebarWidth: (width) => ({
       homeUrl: 'home',
@@ -115,7 +118,8 @@ function setup(): {
       sidebarWidth: width,
       skillPaneWidth: 360,
       magnifierEnabled: false,
-      autoSleep: { enabled: true, idleHours: 12 }
+      autoSleep: { enabled: true, idleHours: 12 },
+      externalSchemes: []
     }),
     setSkillPaneWidth: (width) => ({
       homeUrl: 'home',
@@ -123,7 +127,8 @@ function setup(): {
       sidebarWidth: 240,
       skillPaneWidth: width,
       magnifierEnabled: false,
-      autoSleep: { enabled: true, idleHours: 12 }
+      autoSleep: { enabled: true, idleHours: 12 },
+      externalSchemes: []
     }),
     setHomeUrl: (url: string) => ({
       homeUrl: url,
@@ -131,7 +136,8 @@ function setup(): {
       sidebarWidth: 240,
       skillPaneWidth: 360,
       magnifierEnabled: false,
-      autoSleep: { enabled: true, idleHours: 12 }
+      autoSleep: { enabled: true, idleHours: 12 },
+      externalSchemes: []
     }),
     diskUsage: () =>
       Promise.resolve({ root: '/fake', total: 0, reclaimable: 0, entries: [], profiles: [] }),
@@ -306,6 +312,9 @@ function setup(): {
     // Permissions slice: minimal stubs, not exercised by these socket-dispatch tests.
     listPermissions: () => [],
     clearPermissions: () => ({ cleared: 0 }),
+    listExternalSchemes: () => ({ builtIn: [], added: [] }),
+    allowExternalScheme: () => ({ builtIn: [], added: [] }),
+    removeExternalScheme: () => ({ builtIn: [], added: [] }),
     encryptProfile: async (id: string) => ({ id }),
     unlockProfile: async (id: string) => ({ id }),
     lockProfile: async (id: string) => ({ id, locked: true }),
@@ -363,6 +372,8 @@ function setup(): {
     execJsInTab: (code: string) => Promise.resolve(`ran:${code}`),
     pressKeyInTab: () => Promise.resolve(),
     clickInTab: () => Promise.resolve({ x: 0, y: 0, target: 'stub' }),
+    hoverInTab: () => Promise.resolve({ x: 0, y: 0, target: 'stub' }),
+    dragInTab: () => Promise.resolve({ from: 'stub', to: 'stub', native: false }),
     typeInTab: () => Promise.resolve({ target: 'stub' }),
     waitInTab: () => Promise.resolve({ waitedMs: 0 }),
     toggleDevToolsInActiveTab: () => true,

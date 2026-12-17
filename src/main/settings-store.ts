@@ -5,6 +5,7 @@
 // pure, tested change — mirrors profile-store.ts / session-store.ts.
 
 import { LLM_PROVIDERS, type LlmConfig, type LlmProvider } from './llm'
+import { addUserScheme, normalizeUserSchemes, removeUserScheme } from './permissions'
 
 /** Every user-facing app setting. */
 export interface AppSettings {
@@ -25,6 +26,9 @@ export interface AppSettings {
   /** Auto-sleep (auto-sleep.ts): whether long-unseen tabs are put to sleep, and
    * after how many hours unseen. */
   autoSleep: AutoSleepSettings
+  /** URL schemes the user allowed pages to open in another app, on top of the
+   * built-in ones (permissions.ts). Shared by every profile. */
+  externalSchemes: string[]
 }
 
 /** Auto-sleep settings. On by default: loaded tabs piling up over the days is
@@ -92,7 +96,8 @@ export function defaultSettings(): AppSettings {
     sidebarWidth: SIDEBAR_WIDTH.default,
     skillPaneWidth: SKILL_PANE_WIDTH.default,
     magnifierEnabled: false,
-    autoSleep: defaultAutoSleep()
+    autoSleep: defaultAutoSleep(),
+    externalSchemes: []
   }
 }
 
@@ -128,7 +133,8 @@ export function normalizeSettings(raw: unknown): AppSettings {
     // Anything but an explicit true (including a legacy file without the key)
     // keeps the gesture off — off is the safe default.
     magnifierEnabled: v.magnifierEnabled === true,
-    autoSleep: normalizeAutoSleep(v.autoSleep)
+    autoSleep: normalizeAutoSleep(v.autoSleep),
+    externalSchemes: normalizeUserSchemes(v.externalSchemes)
   }
 }
 
@@ -165,4 +171,15 @@ export function withAutoSleep(
   patch: Partial<AutoSleepSettings>
 ): AppSettings {
   return { ...settings, autoSleep: normalizeAutoSleep({ ...settings.autoSleep, ...patch }) }
+}
+
+/** Return settings with `scheme` allowed to open another app. Throws on an invalid
+ * or forbidden scheme (permissions.ts). */
+export function withExternalScheme(settings: AppSettings, scheme: unknown): AppSettings {
+  return { ...settings, externalSchemes: addUserScheme(settings.externalSchemes, scheme) }
+}
+
+/** Return settings without `scheme`. Throws when the user never added it. */
+export function withoutExternalScheme(settings: AppSettings, scheme: unknown): AppSettings {
+  return { ...settings, externalSchemes: removeUserScheme(settings.externalSchemes, scheme) }
 }

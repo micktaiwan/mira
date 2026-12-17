@@ -14,6 +14,7 @@
 import type { CdpModifier } from './input-keys'
 import { parseRef, refTargetScript } from './page-snapshot/page-snapshot'
 import { parseFrameParam, type FrameSpec } from './frame-target'
+import { DEEP_DOM } from './deep-dom'
 
 /** One `Input.dispatchMouseEvent` payload. Loosely mirrors the CDP shape. */
 export interface CdpMouseEvent {
@@ -41,14 +42,26 @@ export interface ParsedClick {
   target: ClickTarget
   /** 1-based pick among several matches; 1 unless the caller says otherwise. */
   nth: number
-  /** Scroll the target into view before clicking, rather than refusing it. */
+  /** Centre the target before clicking even when it is already reachable. An
+   * off-screen or covered one is scrolled to on its own, without this. */
   scroll: boolean
+  /** How long to wait for the target to be there and reachable;
+   * DEFAULT_TARGET_MS when absent. */
+  timeoutMs?: number
   modifiers: CdpModifier[]
   tabId?: string
   /** Frame the target lives in (list-frames); absent = top document. A point
    * is then in that frame's own viewport coordinates. */
   frame?: FrameSpec
 }
+
+/** Default budget for a target to show up. Nearly half the failed clicks logged
+ * over a month were a bare "no match", a click sent before the page had rendered
+ * its target; a target that is already there costs no wait. */
+export const DEFAULT_TARGET_MS = 2000
+/** Past this, waiting for a click target is a job for `wait-for`. */
+export const MAX_TARGET_MS = 20000
+export const TARGET_POLL_MS = 100
 
 const VALID_MODIFIERS = new Set<CdpModifier>(['alt', 'ctrl', 'meta', 'shift'])
 
@@ -106,7 +119,14 @@ export function parseClickParams(params: unknown): ParsedClick | { error: string
   const frame = parseFrameParam(p.frame)
   if (frame && 'error' in frame) return frame
 
+  if (p.timeoutMs !== undefined) {
+    if (typeof p.timeoutMs !== 'number' || !(p.timeoutMs >= 0) || p.timeoutMs > MAX_TARGET_MS) {
+      return { error: `"timeoutMs" must be between 0 and ${MAX_TARGET_MS}` }
+    }
+  }
+
   const out: ParsedClick = { target, nth, scroll: p.scroll === true, modifiers }
+  if (typeof p.timeoutMs === 'number') out.timeoutMs = Math.round(p.timeoutMs)
   if (typeof p.tabId === 'string') out.tabId = p.tabId
   if (frame) out.frame = frame
   return out
@@ -139,10 +159,88 @@ export function mouseDispatchEvents(
   ]
 }
 
+/** The single payload of a hover: the pointer arrives and stays. */
+export function hoverDispatchEvents(
+  x: number,
+  y: number,
+  modifiers: readonly CdpModifier[] = []
+): CdpMouseEvent[] {
+  return [
+    {
+      type: 'mouseMoved',
+      x: Math.round(x),
+      y: Math.round(y),
+      button: 'none',
+      clickCount: 0,
+      modifiers: mouseModifierMask(modifiers)
+    }
+  ]
+}
+
+/** How many moves a drag is cut into. Drag libraries only start past a distance
+ * threshold and track the pointer move by move: one jump reads as a click. */
+export const DRAG_STEPS = 10
+
+/** The payloads of a left-button drag, split so the caller can check between two
+ * moves whether the browser turned it into a native HTML5 drag. */
+export function dragDispatchEvents(
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+  modifiers: readonly CdpModifier[] = []
+): { press: CdpMouseEvent[]; moves: CdpMouseEvent[]; release: CdpMouseEvent } {
+  const [move, press, release] = mouseDispatchEvents(from.x, from.y, { modifiers })
+  const moves = Array.from({ length: DRAG_STEPS }, (_, i): CdpMouseEvent => {
+    const t = (i + 1) / DRAG_STEPS
+    return {
+      ...press,
+      type: 'mouseMoved',
+      clickCount: 0,
+      x: Math.round(from.x + (to.x - from.x) * t),
+      y: Math.round(from.y + (to.y - from.y) * t)
+    }
+  })
+  return {
+    press: [move, press],
+    moves,
+    release: { ...release, x: Math.round(to.x), y: Math.round(to.y) }
+  }
+}
+
+export interface ParsedDrag {
+  from: ParsedClick
+  to: ParsedClick
+  modifiers: CdpModifier[]
+  tabId?: string
+  frame?: FrameSpec
+}
+
+/** Validate the `drag` params: `from` and `to` are click targets, the tab, frame
+ * and modifiers are named once for both. */
+export function parseDragParams(params: unknown): ParsedDrag | { error: string } {
+  const p = (params ?? {}) as Record<string, unknown>
+  const shared = { tabId: p.tabId, frame: p.frame, modifiers: p.modifiers }
+  const ends: ParsedClick[] = []
+  for (const key of ['from', 'to'] as const) {
+    if (p[key] === null || typeof p[key] !== 'object') {
+      return { error: `"${key}" must be a target: {selector} | {text} | {ref} | {x, y}` }
+    }
+    const end = parseClickParams({ ...(p[key] as object), ...shared })
+    if ('error' in end) return { error: `${key}: ${end.error}` }
+    ends.push(end)
+  }
+  const [from, to] = ends
+  const out: ParsedDrag = { from, to, modifiers: from.modifiers }
+  if (from.tabId) out.tabId = from.tabId
+  if (from.frame) out.frame = from.frame
+  return out
+}
+
 /** What the page-side resolution script answers. */
 export interface ClickPoint {
   x: number
   y: number
+  /** The page was scrolled to reach it: read it again before dispatching. */
+  scrolled?: boolean
   /** How the element reads in a report: its tag plus a scrap of its own text. */
   label: string
 }
@@ -151,88 +249,134 @@ function literal(value: string): string {
   return JSON.stringify(value)
 }
 
+/** When the resolution script may scroll the page: `auto` only for a target that
+ * cannot be clicked where it is, `center` always, `none` never. */
+export type ScrollMode = 'auto' | 'center' | 'none'
+
 /** The script that resolves a selector/text target to a click point INSIDE the
  * page. It returns a plain object (never throws across the bridge) so the main
- * side can turn a miss into a precise refusal rather than a mystery.
+ * side can turn a miss into a precise refusal rather than a mystery. A refusal
+ * that time may cure (not rendered yet, covered by a closing overlay) says
+ * `retry`.
  *
  * Text matching keeps only the DEEPEST element carrying the text: every ancestor
  * up to <body> "contains" the words, and clicking <body> at the centre of a menu
  * item is exactly the kind of near-miss that looks like a success. */
 export function clickTargetScript(
   target: Exclude<ClickTarget, { kind: 'point' }>,
-  opts: { nth: number; scroll: boolean }
+  opts: { nth: number; scroll: ScrollMode }
 ): string {
   if (target.kind === 'ref') return refTargetScript(target.ref, 'click')
   const v = literal(target.value)
   const collect =
     target.kind === 'selector'
-      ? `Array.from(document.querySelectorAll(${v}))`
+      ? `deepAll(${v})`
       : `(() => {
           const needle = ${v}
           // An <input type=submit|button|reset> shows its label through value, not innerText.
-          const all = Array.from(document.querySelectorAll('body *')).filter((el) => {
+          const all = deepElements().filter((el) => {
             if (el.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(el.type)) return (el.value || '').includes(needle)
             const t = el.innerText
             return typeof t === 'string' && t.includes(needle)
           })
-          // Deepest only: drop any element that has a matching descendant.
-          const deepest = all.filter((el) => !all.some((other) => other !== el && el.contains(other)))
+          const deepest = deepestOf(all)
           // An element whose whole text IS the needle beats one that merely contains it:
           // --text 'Add' must hit the "Add" button, not an earlier "Add verification".
           const exact = deepest.filter((el) => (el.tagName === 'INPUT' ? el.value || '' : el.innerText).trim() === needle.trim())
           return exact.length > 0 ? exact : deepest
         })()`
-  return `(() => {
+  return `(() => {${DEEP_DOM}
   const nth = ${opts.nth}
-  const scroll = ${opts.scroll ? 'true' : 'false'}
+  const mode = ${literal(opts.scroll)}
   const els = ${collect}
-  const visible = els.filter((el) => {
+  const shown = (el) => {
     const r = el.getBoundingClientRect()
     if (r.width <= 0 || r.height <= 0) return false
     const style = getComputedStyle(el)
     return style.visibility !== 'hidden' && style.display !== 'none'
-  })
+  }
+  let visible = els.filter(shown)
+  ${
+    target.kind === 'text'
+      ? `const wanted = ${v}.trim().toLowerCase()
+  const names = (el) => [el.getAttribute('aria-label'), el.getAttribute('title')].map((n) => (n || '').trim().toLowerCase())
   if (visible.length === 0) {
-    if (els.length > 0) return { ok: false, reason: 'found ' + els.length + ' match(es), none visible' }
+    // An icon button has no text: its name is in aria-label/title. Taken only when
+    // the whole name matches and a single element carries it.
+    const byName = deepAll('[aria-label],[title]').filter((el) => names(el).includes(wanted) && shown(el))
+    if (byName.length === 1) visible = byName
+  }`
+      : ''
+  }
+  if (visible.length === 0) {
+    if (els.length > 0) return { ok: false, retry: true, reason: 'found ' + els.length + ' match(es), none visible' }
     ${
       target.kind === 'text'
-        ? `// --text only reads visible text: an icon or a link named through aria-label/title is
-    // invisible to it, so point at the attribute instead of a bare 'no match'.
-    const n = ${v}.toLowerCase()
-    const named = Array.from(document.querySelectorAll('[aria-label],[title]')).find((el) =>
-      ((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '')).toLowerCase().includes(n)
-    )
-    if (named) return { ok: false, reason: 'no match in visible text, but <' + named.tagName.toLowerCase() + '> carries it in aria-label/title: use --selector (or a snap ref)' }`
+        ? `const named = deepAll('[aria-label],[title]').find((el) => names(el).some((n) => n.includes(wanted)))
+    if (named) return { ok: false, retry: true, reason: 'no match in visible text, but <' + named.tagName.toLowerCase() + '> carries it in aria-label/title: use --selector (or a snap ref)' }`
         : ''
     }
     // A hidden page (background tab) may not have rendered lazy content (infinite scroll,
     // 'Load more' buttons): say so instead of a bare 'no match'.
-    return { ok: false, reason: document.hidden ? 'no match, and the page is hidden: lazy-loaded content (a Load more button) may not be rendered in a background tab; redo it in the session window (mira nav <url>) with --scroll' : 'no match' }
+    return { ok: false, retry: true, reason: document.hidden ? 'no match, and the page is hidden: lazy-loaded content (a Load more button) may not be rendered in a background tab; redo it in the session window (mira nav <url>)' : 'no match' }
   }
   if (nth > visible.length) {
-    return { ok: false, reason: 'asked for match ' + nth + ' of ' + visible.length }
+    return { ok: false, retry: true, reason: 'asked for match ' + nth + ' of ' + visible.length }
   }
   const el = visible[nth - 1]
-  // behavior 'instant': a page with CSS scroll-behavior: smooth would otherwise animate and leave the rect off-screen.
-  if (scroll) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
-  const r = el.getBoundingClientRect()
-  const x = r.left + r.width / 2
-  const y = r.top + r.height / 2
-  const w = window.innerWidth
-  const h = window.innerHeight
-  if (x < 0 || y < 0 || x > w || y > h) {
-    return { ok: false, reason: 'the target is outside the viewport (at ' + Math.round(x) + ',' + Math.round(y) + ' of ' + w + '×' + h + ')' + (scroll ? ' even after scrolling it into view (nested scroll container or fixed layout: scroll it with mira exec, then click --at)' : '; pass scroll:true (CLI: add --scroll to the click)') }
+  const look = () => {
+    const r = el.getBoundingClientRect()
+    const x = r.left + r.width / 2
+    const y = r.top + r.height / 2
+    const w = window.innerWidth
+    const h = window.innerHeight
+    if (x < 0 || y < 0 || x > w || y > h) {
+      return { x, y, reason: 'the target is outside the viewport (at ' + Math.round(x) + ',' + Math.round(y) + ' of ' + w + '×' + h + ')' }
+    }
+    // What the page actually gets clicked on at that point. When it is neither the
+    // target nor one of its children, something covers it (a modal, a sticky bar)
+    // and the click would go to that instead.
+    const hit = deepHit(x, y)
+    if (hit && !deepReaches(el, hit) && !deepContains(hit, el)) {
+      return { x, y, reason: 'the target is covered by <' + hit.tagName.toLowerCase() + '> at that point' }
+    }
+    return { x, y }
   }
-  // What the page actually gets clicked on at that point. When it is neither the
-  // target nor one of its children, something covers it (a modal, a sticky bar)
-  // and the click would go to that instead.
-  const hit = document.elementFromPoint(x, y)
-  if (hit && hit !== el && !el.contains(hit) && !hit.contains(el)) {
-    return { ok: false, reason: 'the target is covered by <' + hit.tagName.toLowerCase() + '> at that point' }
+  let at = look()
+  let scrolled = false
+  if (mode === 'center' || (mode === 'auto' && at.reason)) {
+    const before = el.getBoundingClientRect()
+    // behavior 'instant': a page with CSS scroll-behavior: smooth would otherwise animate and leave the rect off-screen.
+    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+    const after = el.getBoundingClientRect()
+    scrolled = before.left !== after.left || before.top !== after.top
+    at = look()
   }
+  if (at.reason) return { ok: false, retry: true, reason: at.reason + (mode === 'none' ? '' : ', even after scrolling to it') }
   const own = (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 40)
-  return { ok: true, x, y, label: '<' + el.tagName.toLowerCase() + '>' + (own ? ' ' + JSON.stringify(own) : ''), matches: visible.length }
+  return { ok: true, x: at.x, y: at.y, scrolled, label: '<' + el.tagName.toLowerCase() + '>' + (own ? ' ' + JSON.stringify(own) : ''), matches: visible.length }
 })()`
+}
+
+/** Resolve a target, giving it until `timeoutMs` to appear. `probe` runs the
+ * resolution script once; only a refusal marked `retry` is asked again, so a
+ * stale ref fails at once. Returns the last refusal when time runs out. */
+export async function resolveTarget(
+  probe: () => Promise<unknown>,
+  timeoutMs: number,
+  clock: { now: () => number; sleep: (ms: number) => Promise<void> } = {
+    now: Date.now,
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms))
+  }
+): Promise<ClickPoint | { error: string }> {
+  const deadline = clock.now() + timeoutMs
+  for (;;) {
+    const raw = await probe()
+    const found = interpretClickTarget(raw)
+    const retry = (raw as { retry?: unknown } | null)?.retry === true
+    if (!('error' in found) || !retry || clock.now() >= deadline) return found
+    await clock.sleep(TARGET_POLL_MS)
+  }
 }
 
 /** Read back what the resolution script answered. Anything that is not a clean
@@ -248,5 +392,10 @@ export function interpretClickTarget(raw: unknown): ClickPoint | { error: string
   if (typeof r.x !== 'number' || typeof r.y !== 'number') {
     return { error: 'the page returned no coordinates for the click target' }
   }
-  return { x: r.x, y: r.y, label: typeof r.label === 'string' ? r.label : 'element' }
+  return {
+    x: r.x,
+    y: r.y,
+    label: typeof r.label === 'string' ? r.label : 'element',
+    ...(r.scrolled === true ? { scrolled: true } : {})
+  }
 }

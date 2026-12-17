@@ -2,8 +2,8 @@
 // fields, dropdowns), plus its visible text, so an agent can drive a page by
 // ref ("click [12]", "type into [3]") without a screenshot or a css selector.
 //
-// The in-page reader is jev-snapshot.js, vendored verbatim from
-// browser-use/jev-ultrafast (MIT). It keeps a code-owned identity per DOM node
+// The in-page reader is jev-snapshot.js, vendored from browser-use/jev-ultrafast
+// (MIT) and patched to read open shadow roots (its header lists the changes). It keeps a code-owned identity per DOM node
 // (a WeakMap in `window.__jevFast`), so a ref names an actual element, never a
 // selector a model made up. Everything here is Mira's wrapper around it, and
 // pure: the scripts are strings evaluated in the page by profiles.ts.
@@ -16,6 +16,7 @@
 // there. The snapshot's guards stay in the page; only the table crosses over.
 
 import JEV_SNAPSHOT from './jev-snapshot.js?raw'
+import { DEEP_DOM } from '../deep-dom'
 
 /** What an element supports: click it, type into it, pick one of its options. */
 export type SnapshotOp = 'click' | 'type' | 'select'
@@ -64,7 +65,7 @@ interface RawAction {
  * (they carry up to 6000 chars of context per element, far too much to ship),
  * and return the table. Returns null while the document is navigating. */
 export function snapshotScript(): string {
-  return `(() => {
+  return `(() => {${DEEP_DOM}
   const s = ${JEV_SNAPSHOT};
   if (!s) return null;
   const c = window.__jevFast;
@@ -179,9 +180,9 @@ function refPreamble(ref: number, op: SnapshotOp): string {
  * type, centre inside the viewport, and not covered at that point. Answers the
  * {ok, x, y, label} / {ok:false, reason} shape interpretClickTarget reads. */
 export function refTargetScript(ref: number, op: 'click' | 'type'): string {
-  return `(() => {
+  return `(() => {${DEEP_DOM}
   ${refPreamble(ref, op)}
-  if (e.matches(':disabled') || e.closest('[aria-disabled="true"],[inert]') ||
+  if (e.matches(':disabled') || deepClosest(e, '[aria-disabled="true"],[inert]') ||
       !e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) {
     return { ok: false, reason: 'ref ' + ref + ' is disabled or hidden' };
   }
@@ -190,8 +191,8 @@ export function refTargetScript(ref: number, op: 'click' | 'type'): string {
   if (!r.width || !r.height || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) {
     return { ok: false, reason: 'ref ' + ref + ' is outside the viewport' };
   }
-  const hit = document.elementFromPoint(x, y);
-  if (!e.contains(hit)) {
+  const hit = deepHit(x, y);
+  if (!deepReaches(e, hit)) {
     return { ok: false, reason: 'ref ' + ref + ' is covered by <' + (hit ? hit.tagName.toLowerCase() : 'nothing') + '> at that point' };
   }
   return { ok: true, x, y, label };

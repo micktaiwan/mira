@@ -9,9 +9,10 @@
 //             {"ok":false,"error":"..."}\n
 
 import { createServer, type Server, type Socket } from 'net'
-import { existsSync, unlinkSync } from 'fs'
+import { chmodSync, existsSync, unlinkSync } from 'fs'
 import type { CommandContext, CommandRegistry, CommandResult } from './commands'
 import type { FocusFeed } from './focus-feed'
+import { agentRefusal, withoutClosedRows, type AgentScope } from './agent-access'
 
 export type SocketResponse = CommandResult | { ok: false; error: string }
 
@@ -87,7 +88,8 @@ export function requestIdentity(line: string): { client: string | null; command:
 export function handleRequestLine(
   line: string,
   registry: CommandRegistry,
-  ctx: CommandContext
+  ctx: CommandContext,
+  scope?: AgentScope
 ): SocketResponse {
   let msg: unknown
   try {
@@ -111,6 +113,9 @@ export function handleRequestLine(
   if (!parseClient(client)) {
     return { ok: false, error: MISSING_CLIENT_ERROR }
   }
+
+  const refusal = scope ? agentRefusal(name, params, scope) : null
+  if (refusal !== null) return { ok: false, error: refusal }
 
   try {
     return registry.execute(name, params, ctx)
@@ -157,7 +162,8 @@ export function startCommandSocket(
   makeContext: () => CommandContext,
   rebindCheckMs = 5000,
   focusFeed?: FocusFeed,
-  onCommand?: (record: SocketCommandRecord) => void
+  onCommand?: (record: SocketCommandRecord) => void,
+  agentScope?: () => AgentScope
 ): CommandSocketHandle {
   const handleConnection = (conn: Socket): void => {
     let buffer = ''
@@ -192,7 +198,9 @@ export function startCommandSocket(
       chain = chain.then(async () => {
         let response: SocketResponse
         try {
-          response = await handleRequestLine(trimmed, registry, makeContext())
+          const scope = agentScope?.()
+          response = await handleRequestLine(trimmed, registry, makeContext(), scope)
+          if (scope) response = withoutClosedRows(response, scope)
         } catch (error) {
           response = { ok: false, error: error instanceof Error ? error.message : String(error) }
         }
@@ -238,7 +246,15 @@ export function startCommandSocket(
   const listen = (): Server => {
     if (existsSync(socketPath)) unlinkSync(socketPath)
     const server = createServer(handleConnection)
-    server.listen(socketPath)
+    server.listen(socketPath, () => {
+      // Owner only. The default mode depends on the umask, and this file gives
+      // access to every signed-in session.
+      try {
+        chmodSync(socketPath, 0o600)
+      } catch (error) {
+        console.error(`[mira] cannot restrict ${socketPath} to its owner`, error)
+      }
+    })
     return server
   }
 

@@ -14,7 +14,9 @@ import {
   SKILL_PANE_WIDTH,
   DEFAULT_HOME_URL,
   normalizeAutoSleep,
-  withAutoSleep
+  withAutoSleep,
+  withExternalScheme,
+  withoutExternalScheme
 } from './settings-store'
 
 describe('normalizeSettings', () => {
@@ -55,7 +57,8 @@ describe('normalizeSettings', () => {
       sidebarWidth: 300,
       skillPaneWidth: SKILL_PANE_WIDTH.max,
       magnifierEnabled: false,
-      autoSleep: { enabled: true, idleHours: 12 }
+      autoSleep: { enabled: true, idleHours: 12 },
+      externalSchemes: []
     })
   })
 
@@ -199,5 +202,24 @@ describe('auto-sleep settings', () => {
     const s = withAutoSleep(defaultSettings(), { enabled: false })
     expect(s.autoSleep).toEqual({ enabled: false, idleHours: 12 })
     expect(withAutoSleep(s, { idleHours: 24 }).autoSleep).toEqual({ enabled: false, idleHours: 24 })
+  })
+})
+
+describe('external schemes', () => {
+  it('is empty by default and when the stored value is damaged', () => {
+    expect(defaultSettings().externalSchemes).toEqual([])
+    expect(normalizeSettings({ homeUrl: '' }).externalSchemes).toEqual([])
+    expect(normalizeSettings({ externalSchemes: 'notion' }).externalSchemes).toEqual([])
+  })
+
+  it('survives a round trip through the file, lowercase and without duplicates', () => {
+    const stored = JSON.parse(JSON.stringify({ externalSchemes: ['Notion', 'notion', 'figma'] }))
+    expect(normalizeSettings(stored).externalSchemes).toEqual(['notion', 'figma'])
+  })
+
+  it('adds and removes one, preserving the rest', () => {
+    const added = withExternalScheme(defaultSettings(), 'Notion')
+    expect(added).toEqual({ ...defaultSettings(), externalSchemes: ['notion'] })
+    expect(withoutExternalScheme(added, 'notion')).toEqual(defaultSettings())
   })
 })

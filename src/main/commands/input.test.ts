@@ -118,3 +118,47 @@ describe('click', () => {
     expect(clicks).toEqual([])
   })
 })
+
+describe('hover, drag, scroll', () => {
+  it('hovers a target and reports where', async () => {
+    const { ctx, hovers, clicks } = makeContext()
+    expect(await registry.execute('hover', { text: 'Menu' }, ctx)).toEqual({
+      ok: true,
+      x: 10,
+      y: 20,
+      target: 'text:Menu'
+    })
+    expect(hovers).toHaveLength(1)
+    expect(clicks).toEqual([])
+  })
+
+  it('drags between two targets, and refuses a missing end', async () => {
+    const { ctx, drags } = makeContext()
+    expect(
+      await registry.execute('drag', { from: { selector: '#a' }, to: { selector: '#b' } }, ctx)
+    ).toEqual({ ok: true, from: 'selector:#a', to: 'selector:#b', native: false })
+    expect(await registry.execute('drag', { from: { selector: '#a' } }, ctx)).toMatchObject({
+      ok: false
+    })
+    expect(drags).toHaveLength(1)
+  })
+
+  it('returns what the page says it scrolled', async () => {
+    const { ctx } = makeContext()
+    const report = { moved: { x: 0, y: 300 }, box: 'page', y: 300, height: 900 }
+    const scripts: string[] = []
+    const page = {
+      ...ctx,
+      execJsInTab: async (code: string) => {
+        scripts.push(code)
+        return { ok: true, ...report }
+      }
+    }
+    expect(await registry.execute('scroll', { direction: 'down', amount: 300 }, page)).toEqual({
+      ok: true,
+      ...report
+    })
+    expect(scripts[0]).toContain('const step = 300')
+    expect(await registry.execute('scroll', {}, page)).toMatchObject({ ok: false })
+  })
+})

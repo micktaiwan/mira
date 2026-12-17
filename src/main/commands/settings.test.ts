@@ -54,7 +54,8 @@ describe('get-settings', () => {
       sidebarWidth: 240,
       skillPaneWidth: 360,
       magnifierEnabled: false,
-      autoSleep: { enabled: true, idleHours: 12 }
+      autoSleep: { enabled: true, idleHours: 12 },
+      externalSchemes: []
     })
   })
 })
@@ -106,7 +107,8 @@ describe('set-llm-config', () => {
       sidebarWidth: 240,
       skillPaneWidth: 360,
       magnifierEnabled: false,
-      autoSleep: { enabled: true, idleHours: 12 }
+      autoSleep: { enabled: true, idleHours: 12 },
+      externalSchemes: []
     })
   })
 
@@ -136,7 +138,8 @@ describe('set-home-url', () => {
       sidebarWidth: 240,
       skillPaneWidth: 360,
       magnifierEnabled: false,
-      autoSleep: { enabled: true, idleHours: 12 }
+      autoSleep: { enabled: true, idleHours: 12 },
+      externalSchemes: []
     })
   })
 
@@ -154,7 +157,8 @@ describe('set-home-url', () => {
       sidebarWidth: 240,
       skillPaneWidth: 360,
       magnifierEnabled: false,
-      autoSleep: { enabled: true, idleHours: 12 }
+      autoSleep: { enabled: true, idleHours: 12 },
+      externalSchemes: []
     })
   })
 

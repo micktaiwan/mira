@@ -5,7 +5,7 @@
 // bind/re-bind behavior, which has no pure core to extract.
 import { describe, it, expect, afterEach } from 'vitest'
 import { connect } from 'net'
-import { existsSync, unlinkSync } from 'fs'
+import { existsSync, statSync, unlinkSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { startCommandSocket, type CommandSocketHandle } from './socket'
@@ -63,6 +63,26 @@ describe('startCommandSocket vanish watchdog', () => {
     await waitFor(() => existsSync(path))
 
     expect(JSON.parse(await request(path))).toEqual({ ok: true, pong: true })
+  })
+
+  it('is readable and writable by its owner alone', async () => {
+    path = join(tmpdir(), `mira-mode-${process.pid}-${Date.now()}.sock`)
+    handle = startCommandSocket(path, registry, makeContext, 50)
+    await request(path)
+    expect(statSync(path).mode & 0o777).toBe(0o600)
+  })
+
+  it('refuses a request aimed at a profile closed to agents, before the registry', async () => {
+    path = join(tmpdir(), `mira-gate-${process.pid}-${Date.now()}.sock`)
+    handle = startCommandSocket(path, registry, makeContext, 50, undefined, undefined, () => ({
+      closed: new Set(['default']),
+      profileOf: () => null,
+      fallback: 'default'
+    }))
+    expect(JSON.parse(await request(path))).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('closed to agents')
+    })
   })
 
   it('close() stops the watchdog: a deleted file is NOT re-bound after close', async () => {

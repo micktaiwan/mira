@@ -29,6 +29,7 @@ import {
   WebContentsView,
   clipboard,
   contentTracing,
+  dialog,
   screen,
   session,
   shell,
@@ -96,7 +97,11 @@ import {
   parseDownloadActionUrl,
   type DownloadPageInfo
 } from './download-doc'
-import { observeActivations, setActivationSuppressed } from './mac-activation'
+import {
+  installSheetReturnFix,
+  observeActivations,
+  setActivationSuppressed
+} from './mac-activation'
 import { formatActivationEntry } from './activation-trace'
 import { lastCommand } from './command-log'
 import { formatVersion, type Outcome, type UpdateChecker } from './update-check'
@@ -142,6 +147,7 @@ import {
   setProfileTheme as setProfileThemePure,
   setProfileTerminalCwd as setProfileTerminalCwdPure,
   setProfileProxy as setProfileProxyPure,
+  setProfileAgentAccess as setProfileAgentAccessPure,
   findById,
   nextProfileLabel
 } from './profile-store'
@@ -229,7 +235,14 @@ import { type HistoryEntry } from './history-store'
 import { registrableDomain, hostMatchesDomain } from './domain'
 import { type PermissionGrant } from './permission-store'
 import { ProfileData } from './profile-data'
-import { shouldGrantPermission } from './permissions'
+import {
+  OPEN_EXTERNAL_SCHEMES,
+  decidePermission,
+  schemeOf,
+  shouldGrantPermission
+} from './permissions'
+import { externalSchemeDialogFor } from './external-scheme-dialog'
+import { SchemePrompts } from './external-scheme-prompts'
 import { ensureTooltip, showTooltip, hideTooltip, destroyTooltip } from './tooltip-controller'
 import { ensureToast, showToast, destroyToast } from './toast-controller'
 import {
@@ -246,7 +259,7 @@ import {
   isTypingInput,
   keepForText
 } from './auto-sleep'
-import type { AutoSleepReport, AutoSleepTab } from './commands'
+import type { AutoSleepReport, AutoSleepTab, ExternalSchemes } from './commands'
 import { buildPageMenu, imageUnderPointSource, needsImageProbe } from './page-menu'
 import { buildTabMenu, type TabMenuItem } from './tab-menu'
 import { formatTabCloseLog, type TabCloseReason } from './tab-close-log'
@@ -284,10 +297,21 @@ import {
   setFilesOnInput,
   trackFrames
 } from './frame-cdp'
-import { fileInputExpression } from './frame-target'
-import { keyToDispatchEvents } from './input-keys'
+import type { AgentScope } from './agent-access'
+import { fileInputExpression, type FrameSpec } from './frame-target'
+import { keyToDispatchEvents, type CdpModifier } from './input-keys'
 import { withMenuShortcutsIgnored } from './input-menu'
-import { clickTargetScript, interpretClickTarget, mouseDispatchEvents } from './input-mouse'
+import {
+  DEFAULT_TARGET_MS,
+  clickTargetScript,
+  dragDispatchEvents,
+  hoverDispatchEvents,
+  interpretClickTarget,
+  mouseDispatchEvents,
+  resolveTarget,
+  type ParsedClick,
+  type ScrollMode
+} from './input-mouse'
 import { refTargetScript } from './page-snapshot/page-snapshot'
 import { pollUntil, waitProbeScript, waitTimeoutMessage } from './wait'
 import {
@@ -354,6 +378,8 @@ import {
   withSkillPaneWidth,
   withMagnifierEnabled,
   withAutoSleep,
+  withExternalScheme,
+  withoutExternalScheme,
   type AutoSleepSettings
 } from './settings-store'
 
@@ -625,6 +651,8 @@ export interface ProfileManagerDeps {
   magnifierEnabled: boolean
   /** Auto-sleep settings at startup (persisted, see settings-store.ts). */
   autoSleep: AutoSleepSettings
+  /** URL schemes the user allowed, at startup (persisted, see settings-store.ts). */
+  externalSchemes: string[]
   preloadPath: string
   icon?: string
   /** The app's userData directory. Vault paths (the per-profile encrypted image and
@@ -749,6 +777,13 @@ export class ProfileManager {
    * set them once per profile session and not on every tab. Keyed by partition
    * (the default session uses '' as its key). */
   private readonly permissionSessions = new Set<string>()
+  /** The open "allow this scheme?" prompts, shared by every profile like the list
+   * they grow (external-scheme-prompts.ts). */
+  private readonly schemePrompts = new SchemePrompts<{ wc: WebContents; requestingUrl: string }>({
+    ask: (scheme, source, signal) =>
+      this.askExternalScheme(scheme, source.wc, source.requestingUrl, signal),
+    remember: (scheme) => this.setExternalSchemes(withExternalScheme(this.appSettings, scheme))
+  })
   /** The camera/mic picker wiring (getUserMedia shim preload + native picker),
    * shared across profile sessions. Lazily created so `app` is ready first. */
   private mediaPicker: MediaDevicePickerService | null = null
@@ -978,7 +1013,8 @@ export class ProfileManager {
       sidebarWidth: deps.sidebarWidth,
       skillPaneWidth: deps.skillPaneWidth,
       magnifierEnabled: deps.magnifierEnabled,
-      autoSleep: deps.autoSleep
+      autoSleep: deps.autoSleep,
+      externalSchemes: deps.externalSchemes
     }
     this.startActivationTrace()
     this.checker()
@@ -1718,7 +1754,39 @@ export class ProfileManager {
       ...(profile.color ? { color: profile.color } : {}),
       ...(profile.terminalCwd ? { terminalCwd: profile.terminalCwd } : {}),
       ...(profile.proxy ? { proxy: profile.proxy } : {}),
-      ...(profile.proxyInvalid !== undefined ? { proxyInvalid: profile.proxyInvalid } : {})
+      ...(profile.proxyInvalid !== undefined ? { proxyInvalid: profile.proxyInvalid } : {}),
+      ...(profile.closedToAgents ? { closedToAgents: true as const } : {})
+    }
+  }
+
+  /** Open or close a profile to socket callers (agent-access.ts). Takes effect on
+   * the next request; the focus feed is told at once. */
+  private setProfileAgentAccess(id: string, allowed: boolean): ProfileInfo {
+    this.profiles = setProfileAgentAccessPure(this.profiles, id, allowed)
+    this.deps.persist(this.profiles)
+    this.broadcastProfilesChanged()
+    this.publishFocus()
+    return this.toProfileInfo(findById(this.profiles, id)!)
+  }
+
+  private isClosedToAgents(profileId: string): boolean {
+    return findById(this.profiles, profileId)?.closedToAgents === true
+  }
+
+  /** What the socket gate needs to judge one request (agent-access.ts). */
+  agentScope(): AgentScope {
+    return {
+      closed: new Set(this.profiles.filter((p) => p.closedToAgents).map((p) => p.id)),
+      profileOf: (id) => {
+        if (findById(this.profiles, id)) return id
+        for (const pw of this.openById.values()) {
+          if (pw.windowId === id || pw.views.has(id) || pw.state.tabs.some((t) => t.id === id)) {
+            return pw.id
+          }
+        }
+        return null
+      },
+      fallback: this.focusedOrFirst()?.id ?? DEFAULT_PROFILE_ID
     }
   }
 
@@ -3003,8 +3071,8 @@ export class ProfileManager {
    * partition. Electron does NOT show Chromium's native "Allow?" bubble: a page's
    * request is routed here instead, and if unhandled the CHECK denies by default —
    * which is why geolocation (Google Maps) silently failed. Policy: grant all except
-   * clipboard-read and non-allowlisted openExternal (see permissions.ts), and record
-   * every grant per origin so Settings can list it.
+   * clipboard-read, and ask the user about an openExternal whose scheme is new (see
+   * permissions.ts); record every grant per origin so Settings can list it.
    * Both handlers exist because most web APIs consult the synchronous CHECK first
    * and only raise a REQUEST if it denies (electron.d.ts). */
   private ensurePermissionHandlers(partition: string | undefined, profileId: string): void {
@@ -3025,14 +3093,112 @@ export class ProfileManager {
       this.maybeHandleLocation(permission)
       return granted
     })
-    ses.setPermissionRequestHandler((_wc, permission, callback, details) => {
+    ses.setPermissionRequestHandler((wc, permission, callback, details) => {
       // Only OpenExternalPermissionRequest carries externalURL (the openExternal rule).
+      // It may hold a login code: only its scheme leaves this handler.
       const externalURL = 'externalURL' in details ? details.externalURL : undefined
-      const granted = shouldGrantPermission(permission, { externalURL })
-      if (granted) this.dataFor(profileId).recordGrant(originOf(details.requestingUrl), permission)
+      const { requestingUrl } = details
+      const answer = (granted: boolean): void => {
+        try {
+          if (granted) this.dataFor(profileId).recordGrant(originOf(requestingUrl), permission)
+        } finally {
+          callback(granted)
+        }
+      }
       this.maybeHandleLocation(permission)
-      callback(granted)
+      const decision = decidePermission(
+        permission,
+        { externalURL },
+        this.appSettings.externalSchemes
+      )
+      const scheme = decision === 'ask' ? schemeOf(externalURL) : null
+      if (scheme === null) {
+        answer(decision === 'allow')
+        return
+      }
+      const source = { wc, requestingUrl }
+      const cancel: () => void = this.schemePrompts.request(scheme, source, (granted) => {
+        wc.removeListener('destroyed', cancel)
+        answer(granted)
+      })
+      // The asking tab closed (or was put to sleep): that is a no.
+      wc.once('destroyed', cancel)
     })
+  }
+
+  /** Ask the user whether `scheme` links may open another app, in a sheet on the
+   * window of the page that asked. Resolves to false when that window is gone.
+   *
+   * While Mira is in the background the sheet WAITS for the user to come back:
+   * ordering a child window in raises its parent over the app they are working in
+   * (trap #10 of main-native-gotchas.md), and a page must not be able to do that. */
+  private askExternalScheme(
+    scheme: string,
+    wc: WebContents,
+    requestingUrl: string,
+    signal: AbortSignal
+  ): Promise<boolean> {
+    const window = this.ownerByWebContents(wc)?.window ?? BrowserWindow.fromWebContents(wc)
+    if (!window || window.isDestroyed() || signal.aborted) return Promise.resolve(false)
+    return new Promise<boolean>((resolve, reject) => {
+      const stopWaiting = (): void => {
+        app.removeListener('did-become-active', showWhenReady)
+        window.removeListener('show', showWhenReady)
+        window.removeListener('restore', showWhenReady)
+      }
+      const release = (): void => {
+        stopWaiting()
+        window.removeListener('closed', refuse)
+        signal.removeEventListener('abort', refuse)
+      }
+      const refuse = (): void => {
+        release()
+        resolve(false)
+      }
+      // SchemePrompts turns a failure into a refusal, and logs it.
+      const fail = (error: unknown): void => {
+        release()
+        reject(error)
+      }
+      const showWhenReady = (): void => {
+        const active = process.platform !== 'darwin' || app.isActive()
+        if (!active || !window.isVisible() || window.isMinimized()) return
+        stopWaiting()
+        try {
+          installSheetReturnFix()
+          // The bare scheme is enough for the OS to name the app.
+          const appName = app.getApplicationNameForProtocol(`${scheme}://`)
+          const { allowId, ...options } = externalSchemeDialogFor(requestingUrl, scheme, appName)
+          dialog.showMessageBox(window, { ...options, signal }).then(({ response }) => {
+            release()
+            resolve(allowId !== null && response === allowId)
+          }, fail)
+        } catch (error) {
+          fail(error)
+        }
+      }
+      window.once('closed', refuse)
+      signal.addEventListener('abort', refuse)
+      app.on('did-become-active', showWhenReady)
+      window.on('show', showWhenReady)
+      window.on('restore', showWhenReady)
+      showWhenReady()
+    })
+  }
+
+  /** Apply and persist a change to the user's scheme list, and refresh any open
+   * Settings tab (the list is shared by every profile). */
+  private setExternalSchemes(next: AppSettings): ExternalSchemes {
+    this.appSettings = next
+    this.deps.persistSettings(this.appSettings)
+    for (const pw of this.openById.values()) {
+      if (!pw.window.isDestroyed()) pw.window.webContents.send('mira:permissions-changed')
+    }
+    return this.listExternalSchemes()
+  }
+
+  private listExternalSchemes(): ExternalSchemes {
+    return { builtIn: [...OPEN_EXTERNAL_SCHEMES], added: [...this.appSettings.externalSchemes] }
   }
 
   /** Hook a profile's session for file downloads, once per partition. Chromium
@@ -4092,14 +4258,18 @@ export class ProfileManager {
     if (!id || id === pw.settingsTabId) return null
     const tab = pw.state.tabs.find((t) => t.id === id)
     if (!tab) return null
-    const folder = tab.folderId ? (pw.folders.find((f) => f.id === tab.folderId) ?? null) : null
+    // A profile closed to agents still says the user is in Mira (a time tracker
+    // needs that), not what they are looking at.
+    const closed = this.isClosedToAgents(pw.id)
+    const folder =
+      tab.folderId && !closed ? (pw.folders.find((f) => f.id === tab.folderId) ?? null) : null
     return {
       windowId: pw.windowId,
       profileId: pw.id,
       profileLabel: this.profiles.find((p) => p.id === pw.id)?.label ?? pw.id,
       tabId: tab.id,
-      url: tab.url,
-      title: tab.title,
+      url: closed ? '' : tab.url,
+      title: closed ? '' : tab.title,
       folderId: tab.folderId ?? null,
       folderTitle: folder?.title ?? null
     }
@@ -4740,6 +4910,137 @@ export class ProfileManager {
     }
     await read(true)
     if (verdict === 'dropped') throw new Error(droppedInputMessage(kind))
+  }
+
+  /** What every pointer command starts with: the tab's webContents, proven able
+   * to take input, and the frame its targets are resolved in. */
+  private async pointerScope(
+    target: ProfileWindow | null,
+    tabId: string | undefined,
+    frame: FrameSpec | undefined
+  ): Promise<{ wc: WebContents; scope: Awaited<ReturnType<typeof frameScope>> }> {
+    const wc = this.webContentsForTab(target, tabId)
+    const visible = await this.ensurePageVisibleForInput(
+      wc,
+      tabId ?? target?.state.activeId ?? undefined
+    )
+    if (!visible) {
+      throw new Error(
+        'page is hidden, input would be dropped (tab unknown, or Mira window minimized/occluded)'
+      )
+    }
+    return { wc, scope: await frameScope(wc, frame) }
+  }
+
+  /** Turn a pointer target into top-viewport coordinates. A named target is
+   * resolved INSIDE the page (in its frame, then shifted by where that frame
+   * sits), so the point is the page's own truth about where the element is at
+   * this instant. Waits for a target that is not there yet, and scrolls to one
+   * that cannot be reached where it is (input-mouse.ts). */
+  private async resolvePoint(
+    scope: Awaited<ReturnType<typeof frameScope>>,
+    click: ParsedClick,
+    scroll: ScrollMode = click.scroll ? 'center' : 'auto'
+  ): Promise<{ x: number; y: number; label: string }> {
+    const { target, nth } = click
+    let point = { x: 0, y: 0, label: 'point' }
+    if (target.kind === 'point') {
+      point = { x: target.x, y: target.y, label: 'point' }
+    } else {
+      const locate = async (
+        mode: ScrollMode,
+        timeoutMs: number
+      ): Promise<{ x: number; y: number; label: string; scrolled?: boolean }> => {
+        const found = await resolveTarget(
+          () => scope.evaluate(clickTargetScript(target, { nth, scroll: mode })),
+          timeoutMs
+        )
+        if ('error' in found) throw new Error(found.error)
+        return found
+      }
+      const found = await locate(scroll, click.timeoutMs ?? DEFAULT_TARGET_MS)
+      point = { x: found.x, y: found.y, label: found.label }
+      if (found.scrolled) {
+        // A page reacts to a scroll (sticky bars, lazy content): give it a beat
+        // and read the position again.
+        await new Promise((r) => setTimeout(r, 250))
+        const again = await locate('auto', 500)
+        point = { x: again.x, y: again.y, label: again.label }
+      }
+    }
+    if (!scope.frame) return point
+    return { ...(await scope.toTop(point)), label: point.label + scope.label }
+  }
+
+  /** Run `fn` with the tab's CDP debugger attached. Detaches only what it
+   * attached: stealth's own debugger stays in place. */
+  private async withDebugger<T>(
+    wc: WebContents,
+    fn: (dbg: Electron.Debugger) => Promise<T>
+  ): Promise<T> {
+    const dbg = wc.debugger
+    const wasAttached = dbg.isAttached()
+    if (!wasAttached) dbg.attach('1.3')
+    try {
+      return await fn(dbg)
+    } finally {
+      if (!wasAttached && dbg.isAttached()) dbg.detach()
+    }
+  }
+
+  /** Drag from one point to another. Returns true when the page started an HTML5
+   * drag.
+   *
+   * A `draggable` element makes Chromium hand the drag to macOS, after which the
+   * page gets no more mouse events and a scripted drop never lands. Interception
+   * (Input.setInterceptDrags) keeps it in CDP: the browser gives us the drag data
+   * and we play dragEnter / dragOver / drop ourselves. Everything else (sliders,
+   * sortable lists) just follows the mouse moves. */
+  private async dispatchDrag(
+    wc: WebContents,
+    dbg: Electron.Debugger,
+    from: { x: number; y: number },
+    to: { x: number; y: number },
+    modifiers: readonly CdpModifier[],
+    inFrame: boolean
+  ): Promise<boolean> {
+    let data: unknown = null
+    const onMessage = (_event: unknown, method: string, params: { data?: unknown }): void => {
+      if (method === 'Input.dragIntercepted') data = params.data ?? null
+    }
+    const beat = (): Promise<void> => new Promise((r) => setTimeout(r, 30))
+    const { press, moves, release } = dragDispatchEvents(from, to, modifiers)
+    dbg.on('message', onMessage)
+    try {
+      await dbg.sendCommand('Input.setInterceptDrags', { enabled: true })
+      await this.dispatchChecked(wc, 'mouse', from, async () => {
+        for (const ev of press) await dbg.sendCommand('Input.dispatchMouseEvent', ev)
+      }, inFrame)
+      try {
+        for (const ev of moves) {
+          await dbg.sendCommand('Input.dispatchMouseEvent', ev)
+          // The interception is an event of its own, it trails the move.
+          await beat()
+          if (data) break
+        }
+        if (data) {
+          const at = { x: release.x, y: release.y, data, modifiers: release.modifiers }
+          for (const type of ['dragEnter', 'dragOver', 'drop']) {
+            await dbg.sendCommand('Input.dispatchDragEvent', { type, ...at })
+            await beat()
+          }
+        }
+      } finally {
+        // Whatever happened, never leave the button held down in the page.
+        await dbg.sendCommand('Input.dispatchMouseEvent', release)
+      }
+      return data !== null
+    } finally {
+      dbg.off('message', onMessage)
+      if (dbg.isAttached()) {
+        await dbg.sendCommand('Input.setInterceptDrags', { enabled: false }).catch(() => {})
+      }
+    }
   }
 
   /** True when the tab's page reports `document.visibilityState === 'visible'`.
@@ -6700,10 +7001,27 @@ export class ProfileManager {
    * 'external': the user is working in another app, so nothing here may pull Mira
    * in front of them (foreground-policy.ts). */
   contextForFocused(): CommandContext {
-    const target =
+    return this.makeContext(this.focusedOrFirst(), 'external')
+  }
+
+  private focusedOrFirst(): ProfileWindow | null {
+    return (
       this.findByWindow(BrowserWindow.getFocusedWindow()) ??
       this.openById.values().next().value ??
       null
+    )
+  }
+
+  /** Context for a control-socket request. Same target as contextForFocused,
+   * except a window closed to agents: the gate (agent-access.ts) refuses what
+   * lands on it, and this makes sure a command that ignores the id it was given
+   * has nothing closed to fall back on. */
+  contextForSocket(): CommandContext {
+    const focused = this.focusedOrFirst()
+    const target =
+      focused && this.isClosedToAgents(focused.id)
+        ? ([...this.openById.values()].find((pw) => !this.isClosedToAgents(pw.id)) ?? null)
+        : focused
     return this.makeContext(target, 'external')
   }
 
@@ -7011,6 +7329,7 @@ export class ProfileManager {
       setProfileTheme: (id, themeId) => this.setProfileTheme(id, themeId),
       setProfileTerminalCwd: (id, cwd) => this.setProfileTerminalCwd(id, cwd),
       setProfileProxy: (id, proxy) => this.setProfileProxy(id, proxy),
+      setProfileAgentAccess: (id, allowed) => this.setProfileAgentAccess(id, allowed),
       getProfileProxy: (id, url) => this.getProfileProxy(id, url),
       openSettings: (section?: string) => {
         if (!target || target.window.isDestroyed()) throw new Error('no target window')
@@ -7492,55 +7811,43 @@ export class ProfileManager {
         // The mouse counterpart of pressKeyInTab, and deliberately the same
         // mechanics: same tab lookup, same visibility guard, same debugger
         // discipline. Only the payloads differ (input-mouse.ts).
-        const wc = this.webContentsForTab(target, click.tabId)
-        const id = click.tabId ?? target?.state.activeId ?? undefined
-        const visible = await this.ensurePageVisibleForInput(wc, id)
-        if (!visible) {
-          throw new Error(
-            'page is hidden, input would be dropped (tab unknown, or Mira window minimized/occluded)'
-          )
-        }
-        // A named target is resolved INSIDE the page, so the coordinates are the
-        // page's own truth about where the element sits at this instant.
-        // A named frame: resolve (and measure) inside it, then shift the point
-        // by where that frame sits in the top viewport (frame-cdp.ts).
-        const scope = await frameScope(wc, click.frame)
-        let point = { x: 0, y: 0, label: 'point' }
-        if (click.target.kind === 'point') {
-          point = { x: click.target.x, y: click.target.y, label: 'point' }
-        } else {
-          const raw = await scope.evaluate(
-            clickTargetScript(click.target, { nth: click.nth, scroll: click.scroll })
-          )
-          const resolved = interpretClickTarget(raw)
-          if ('error' in resolved) throw new Error(resolved.error)
-          point = resolved
-          // scrollIntoView is animated on many sites (`scroll-behavior: smooth`),
-          // so the rectangle read above is where the element was ON ITS WAY. Give
-          // the scroll a beat and re-read before clicking.
-          if (click.scroll) {
-            await new Promise((r) => setTimeout(r, 250))
-            const again = interpretClickTarget(
-              await scope.evaluate(clickTargetScript(click.target, { nth: click.nth, scroll: false }))
-            )
-            if ('error' in again) throw new Error(again.error)
-            point = again
-          }
-        }
-        if (scope.frame) point = { ...(await scope.toTop(point)), label: point.label + scope.label }
-        const events = mouseDispatchEvents(point.x, point.y, { modifiers: click.modifiers })
-        const dbg = wc.debugger
-        const wasAttached = dbg.isAttached()
-        if (!wasAttached) dbg.attach('1.3')
-        try {
+        const { wc, scope } = await this.pointerScope(target, click.tabId, click.frame)
+        const point = await this.resolvePoint(scope, click)
+        await this.withDebugger(wc, async (dbg) => {
           await this.dispatchChecked(wc, 'mouse', point, async () => {
-            for (const ev of events) await dbg.sendCommand('Input.dispatchMouseEvent', ev)
+            for (const ev of mouseDispatchEvents(point.x, point.y, { modifiers: click.modifiers })) {
+              await dbg.sendCommand('Input.dispatchMouseEvent', ev)
+            }
           }, Boolean(scope.frame))
-        } finally {
-          // Only detach a debugger we attached; leave stealth's in place.
-          if (!wasAttached) dbg.detach()
-        }
+        })
         return { x: Math.round(point.x), y: Math.round(point.y), target: point.label }
+      },
+      hoverInTab: async (hover) => {
+        // Not checked like a click: a pointer already sitting there makes no new
+        // event, and that is not a dropped input.
+        const { wc, scope } = await this.pointerScope(target, hover.tabId, hover.frame)
+        const point = await this.resolvePoint(scope, hover)
+        await this.withDebugger(wc, async (dbg) => {
+          for (const ev of hoverDispatchEvents(point.x, point.y, hover.modifiers)) {
+            await dbg.sendCommand('Input.dispatchMouseEvent', ev)
+          }
+        })
+        return { x: Math.round(point.x), y: Math.round(point.y), target: point.label }
+      },
+      dragInTab: async (drag) => {
+        const { wc, scope } = await this.pointerScope(target, drag.tabId, drag.frame)
+        // The end is resolved first and may scroll; the start must then be on the
+        // same screen, since scrolling to it would move the end away.
+        const to = await this.resolvePoint(scope, drag.to)
+        const from = await this.resolvePoint(scope, { ...drag.from, scroll: false }, 'none').catch(
+          (error) => {
+            throw new Error(`from: ${error.message} (both ends must fit on one screen)`)
+          }
+        )
+        const native = await this.withDebugger(wc, (dbg) =>
+          this.dispatchDrag(wc, dbg, from, to, drag.modifiers, Boolean(scope.frame))
+        )
+        return { from: from.label, to: to.label, native }
       },
       typeInTab: async (ref, text, tabId, frame) => {
         // Jev's typing, on clickInTab's mechanics: click the field for real (so
@@ -8003,6 +8310,11 @@ export class ProfileManager {
       },
       listPermissions: () => profileData().listPermissions(),
       clearPermissions: () => profileData().clearPermissions(),
+      listExternalSchemes: () => this.listExternalSchemes(),
+      allowExternalScheme: (scheme) =>
+        this.setExternalSchemes(withExternalScheme(this.appSettings, scheme)),
+      removeExternalScheme: (scheme) =>
+        this.setExternalSchemes(withoutExternalScheme(this.appSettings, scheme)),
       openLocationSettings: () => this.openLocationSettings(),
       locationAuthStatus: () => locationAuthStatus(),
       requestLocationAuthorization: () => requestLocationAuthorization(),

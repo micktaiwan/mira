@@ -16,6 +16,7 @@ import {
   profileOrigin,
   setProfileTerminalCwd,
   setProfileProxy,
+  setProfileAgentAccess,
   isProfileProxy,
   type Profile
 } from './profile-store'
@@ -534,5 +535,26 @@ describe('proxy', () => {
       id: 'default',
       label: 'Default'
     })
+  })
+})
+
+describe('setProfileAgentAccess', () => {
+  const base = [
+    { id: 'default', label: 'Default' },
+    { id: 'bank', label: 'Bank' }
+  ]
+
+  it('closes one profile, survives a reload of the file, and reopens', () => {
+    const closed = setProfileAgentAccess(base, 'bank', false)
+    expect(findById(closed, 'bank')).toEqual({ id: 'bank', label: 'Bank', closedToAgents: true })
+    expect(findById(closed, 'default')).toEqual({ id: 'default', label: 'Default' })
+    expect(normalizeProfiles(JSON.parse(JSON.stringify(closed)))).toEqual(closed)
+    expect(setProfileAgentAccess(closed, 'bank', true)).toEqual(base)
+    expect(() => setProfileAgentAccess(base, 'nope', false)).toThrow('unknown profile: nope')
+  })
+
+  it('keeps agents out when the stored value is not a clean boolean', () => {
+    const [, bank] = normalizeProfiles([{ id: 'bank', label: 'Bank', closedToAgents: 'yes' }])
+    expect(bank.closedToAgents).toBe(true)
   })
 })

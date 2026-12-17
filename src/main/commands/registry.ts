@@ -47,6 +47,8 @@ export interface ProfileInfo {
   /** Set when the stored proxy is invalid: the raw value; the profile is blocked
    * (fail closed) until a valid proxy is set or it is cleared. */
   proxyInvalid?: string
+  /** True when the user closed the profile to socket callers (agent-access.ts). */
+  closedToAgents?: true
 }
 
 export type CommandResult = { ok: true; [key: string]: unknown } | { ok: false; error: string }

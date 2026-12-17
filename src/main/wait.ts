@@ -14,6 +14,8 @@
 // single in-page wait would die at five seconds no matter what timeout the
 // caller asked for.
 
+import { DEEP_DOM } from './deep-dom'
+
 /** What to wait for. `gone` inverts the condition (wait for it to stop holding). */
 export interface WaitCondition {
   kind: 'selector' | 'text' | 'url' | 'host'
@@ -92,11 +94,14 @@ export function waitProbeScript(condition: WaitCondition): string {
     // <body>/<html> are exempt: a background tab has no layout, so their box is
     // zero even once the document is parsed, and `wait --selector body` is the
     // documented "the new document is there" check.
-    holds = `(() => { const el = document.querySelector(${v}); if (!el) return false; if (el === document.body || el === document.documentElement) return true; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 })()`
+    holds = `(() => {${DEEP_DOM} const el = document.querySelector(${v}) || deepAll(${v})[0]; if (!el) return false; if (el === document.body || el === document.documentElement) return true; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 })()`
   } else if (condition.kind === 'text') {
     // innerText, not textContent: it is the RENDERED text, so hidden nodes and
     // <script> bodies do not count as the text being on screen.
-    holds = `(document.body ? document.body.innerText : '').includes(${v})`
+    // body.innerText stops at shadow hosts: look inside them only when it misses.
+    holds = `((document.body ? document.body.innerText : '').includes(${v}) || (() => {${DEEP_DOM}
+      return deepRoots().slice(1).some((root) => [...root.children].some((el) =>
+        !/^(STYLE|SCRIPT)$/.test(el.tagName) && (el.innerText || '').includes(${v}))) })())`
   } else if (condition.kind === 'host') {
     // The page's own host, or a subdomain of it. `url` cannot answer "which
     // site am I on": an OAuth page carries the site it will return to in its

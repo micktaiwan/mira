@@ -2,7 +2,7 @@
   "targets": [
     {
       "target_name": "mira_activation",
-      "sources": [ "activation.mm" ],
+      "sources": [ "activation.mm", "sheet-return.mm" ],
       "conditions": [
         [ "OS=='mac'", {
           "xcode_settings": {

@@ -27,6 +27,8 @@ interface MiraActivationAddon {
   /** Registered observer, called on EVERY programmatic activation attempt.
    * Older builds of the addon do not have it — hence the optional. */
   setActivationObserver?(fn: ((suppressed: boolean, ignoring: boolean) => void) | null): boolean
+  /** See installSheetReturnFix. Absent from older builds too. */
+  installSheetReturnFix?(): boolean
 }
 
 let addon: MiraActivationAddon | null = null
@@ -92,5 +94,17 @@ export function observeActivations(
   } catch (error) {
     console.error('[mira] setActivationObserver failed:', error)
     return false
+  }
+}
+
+/** Make Return refuse, like Escape, in a message box whose default button is also
+ * its cancel button. Electron binds Escape to that button OVER Return, so Return
+ * does nothing there (native/mira-activation/sheet-return.mm). Safe to call before
+ * every such dialog: installed once. Without the addon, Return stays inert. */
+export function installSheetReturnFix(): void {
+  try {
+    loadAddon()?.installSheetReturnFix?.()
+  } catch (error) {
+    console.error('[mira] installSheetReturnFix failed:', error)
   }
 }

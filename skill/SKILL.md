@@ -234,8 +234,25 @@ What to do when input is dropped, in this order:
 only part of it, which is worse, since the call answers `ok` and nothing moves. The target is
 resolved INSIDE the page (`--selector`, or `--text` which keeps the deepest element carrying that
 text), then clicked at its centre. It refuses rather than click into nothing: an invisible element,
-one outside the viewport (`--scroll` brings it in first), or one covered by something else at that
-point — the error says which.
+one it cannot bring on screen, or one covered by something else at that point — the error says
+which. It waits up to 2 s for a target that is not there yet (`--timeout <ms>`) and scrolls to an
+off-screen one by itself, so neither a `sleep` nor a `--scroll` is needed before it.
+
+Three more gestures take the same targets:
+
+```bash
+mira hover --text 'Settings'          # pointer on it and left there: hover menus, tooltips
+mira drag '#card-12' 'Done'           # from, to: x,y | snap ref | css | "visible text"
+mira scroll down                      # also up|left|right|top|bottom, and a number of px
+mira scroll bottom --selector '.list' # the pane around that element
+mira scroll --text 'Invoices'         # bring it into view
+```
+
+`scroll` finds the pane that really scrolls (often not the window) and answers how far it went and
+whether the end is reached. `Unknown command: hover` means the running Mira is older than this CLI.
+
+**`this profile is closed to agents` is the user's decision.** Do not look for another way in
+(another command, the files on disk): say it and ask. They reopen it in Settings > Profiles.
 
 **To act on a page (click, fill a form, pick an option), start with `mira snap`.** It prints one
 line per button, link, field and dropdown, each with a number and its current value, then the
@@ -275,13 +292,13 @@ rewrites any programmatic value (see the `execCommand` note further down).
 
 **A button that `click` refuses as invisible may still be the right one** (`offsetParent` is `null`: hidden by an ancestor, or `position: fixed`). Check with `mira exec` which element is really shown (often a sibling with the same label), and only if none is, fire it from the page: `mira exec "document.querySelector('<css>').click()"`. That click is untrusted (`isTrusted: false`), so confirm the effect (a code sent, a field appearing) instead of trusting the `ok`.
 
-**A "Load more" button that `click --text` reports as `no match` in a background tab may simply not be rendered yet** (lazy content that only loads when the page is visible; `exec` counting the button also gives 0). Navigate in the session window (`mira nav <url>`), then `mira click --text '…' --scroll`: without `--scroll` a button below the fold answers `outside the viewport` and the loop clicks nothing.
+**A "Load more" button that `click --text` reports as `no match` in a background tab may simply not be rendered yet** (lazy content that only loads when the page is visible; `exec` counting the button also gives 0). Navigate in the session window (`mira nav <url>`), then `mira click --text '…'`.
 
 **Never retype or retranscribe a tab uuid** (a hand-copied id with one wrong character answers `unknown tab` exactly like a closed tab, and the hint blames a closed tab): store it once (`T=$(...)`, `export MIRA_TAB=...`, or `eval "$(mira use --url <substr>)"`) and reuse the variable; before concluding a tab was closed, compare the id with `mira tabs --all`. **A tab that vanished (`unknown tab: <id>`) was closed**, by the site mid-flow (a redirect, a popup that replaced itself, a session timeout) or by the user or a Mira restart. **A tab id is only good for the turn that read it: an id carried over from an earlier turn or day is stale by default**, so re-resolve the page by URL (`eval "$(mira use --url <substr>)"`, or `mira tabs --all | grep <substr>`: plain `mira tabs` lists one window, so a tab in another profile looks gone) instead of reusing the remembered id. Do not keep retrying `--tab <id>`: if no tab matches, the page is gone, so `mira open <url>` and pin the new id (`MIRA_TAB`).
 
 **A popup opened by a click (OAuth consent, SSO) may be unreachable.** It can open off-screen (top-left corner) and not appear in `list-tabs`, so no `--tab` can target it. Do not retry the click. Look for a way to avoid the popup (an already-authenticated session, a redirect flow instead of a popup, or `mira exec` reading the page's `window.open` target URL to open it as a normal tab)). Recipe for a `window.open`-based flow: in the opener tab, `mira exec` replaces `window.open` with a fake window object whose `location.replace`/`href` setter stores the URL in a global (the page typically sets the popup's location after opening it), trigger the click, read the stored URL, then `mira open` it as a normal tab **in the same profile** (the callback reaches the opener through the same origin, `postMessage` or storage), and finish on the opener page. If none exists, say the step is the user's.
 
-What snap does not see: elements inside shadow DOM, canvas apps, password and file
+What snap does not see: closed shadow roots (open ones are read), canvas apps, password and file
 fields, and text below the fold (scroll, then snap again). For those, fall back to
 `mira click --selector/--text` and `mira exec`. An iframe is not in the top snap either: snap
 the frame itself with `--frame` (next paragraph).
@@ -596,7 +613,7 @@ before concluding.
   (`[aria-label^="Show or hide password"]`) is clicked: `input.value` then holds the mask, not the
   secret, so a hash or a comparison of it is wrong without any error. Reveal first, read, re-hide.
 - **A login page can hold several forms with an email input** (sign in plus "create a password" or "forgot password"), so `document.querySelector('input[type=email]')` returns the first one in the DOM, which may be the wrong form: the script reports success, the right form stays empty and its submit button stays disabled. Before scripting a fill, list the candidates (`[...document.querySelectorAll('input')].map(i => [i.type, i.id, i.closest('form')?.id])`) and target the field by id, or scope the lookup to the form that holds the password input (`pwd.closest('form').querySelector('input[type=email],input[type=text]')`). Check the submit button's `disabled` state afterwards instead of trusting a `clicked` return.
-- **A disabled button says why in a tooltip, and there is no hover verb.** When an action is greyed
+- **A disabled button says why in a tooltip: `mira hover` it, then read `[role=tooltip]`.** When `hover` is not enough (a trigger that only listens to its own pointer events): when an action is greyed
   out, the reason hangs on its tooltip trigger (Base UI marks it `[data-base-ui-tooltip-trigger]`) and
   never shows up in the page text. Fire the
   pointer events yourself to make it render, then read it:
@@ -630,6 +647,7 @@ before concluding.
   To keep a tab from ever sleeping, `mira call set-tab-awake --params '{"tabId":"<id>","keepAwake":true}'`
   (or `mira call set-tab-awake --tab <id> --params '{"keepAwake":true}'`): it also wakes an asleep
   tab, and resolves the id across every window, so a `z` tab listed by `mira tabs` is accepted.
+- **A page that opens another app (`notion://…`, `claap://…`) may be waiting for the user.** A scheme Mira does not know yet raises a native dialog only the user can answer, held back while Mira is in the background: the page just looks stuck, and no command answers it. Tell the user. Never run `allow-external-scheme` on your own: it allows that scheme for every site and every profile, for good (`list-external-schemes` shows what is allowed).
 - **Never press `Escape` to dismiss a browser-extension overlay (password-manager autofill popup) inside a modal.** The key reaches the page, which closes the modal itself and drops everything typed in it (a payment-provider verification modal lost its filled form this way, forcing the whole verification again). Dismiss the overlay by clicking a neutral spot inside the modal (its title), or ignore it and continue. After any key press in a modal, re-read the modal before the next step, and guard the read (`document.querySelector('[role=dialog]')?.innerText`): a bare `document.body.innerText` pipeline throws on `undefined` once the modal is gone.
 - **A poll for "step X is ready" must read the modal's own text, not `document.body.innerText`.** The page behind a modal keeps its text (a settings row labelled "Authenticator app" matched a poll meant for the modal's 2FA step and reported ready too early). Scope the check to `[role=dialog]` (or the frame), and prefer an element only the target step has (`mira wait --selector '[role=dialog] input[autocomplete=one-time-code]'`).
 - **`executeJavaScript timed out after 5000ms` on every `exec` right after waking a tab (or after a `location.href=` to an internal host) usually means the host is unreachable, not that Mira is stuck**: the reloaded page never finished loading. Before retrying, check the network path (VPN / private-network client status, then `curl -s -m 5 -o /dev/null -w '%{http_code}\n' <host>`; exit 28 = unreachable) and read the tab's url with `mira tabs`. Reconnect the network, then `mira reload --tab <id>` again. When Mira can tell, the timeout message itself now ends with the cause ("the page is still loading" or "the tab shows Mira's error page: the load of <url> failed").
@@ -702,11 +720,10 @@ before concluding.
   no inserted text. Focus the field with `mira click --selector`, then one `mira press <digit>` per digit in
   the field's own order (locale: `ddmmyyyy` or `mmddyyyy`; no separators). Judge success by the form's
   state, never by the field's value.
-- **Web-component apps (Salesforce Lightning/LWC, shadow DOM everywhere)**: `snap` sees nothing inside, and
-  walking up with `parentElement` stops at `null` on a shadow root's first child. Climb with
+- **Web-component apps (Salesforce Lightning/LWC, shadow DOM everywhere)**: `snap`, `click`, `hover`, `wait` and `scroll` read
+  open shadow roots; `exec` does not by itself. There, walking up with `parentElement` stops at `null` on a shadow root's first child. Climb with
   `el.parentElement || el.getRootNode().host`, and search with a recursive helper that descends into
-  `el.shadowRoot` (`document.querySelector` never crosses it). To act, `mira click --text` or
-  `--selector` of a light-DOM ancestor, then `type --focused` / `press`.
+  `el.shadowRoot` (`document.querySelector` never crosses it).
 - **A tab that is not the active one in its window has no layout at all.** `innerWidth` and
   `innerHeight` read `0x0`, so `snap` returns an empty list, `click --selector` finds nothing, and
   `shot` writes a blank or absurdly narrow PNG (measured: `413×2541` and a 12 KB solid image). This is not the "covered window" case above — the window can be perfectly visible, the

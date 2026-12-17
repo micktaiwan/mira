@@ -51,6 +51,9 @@ export interface Profile {
    * alone blocks it), until set-profile-proxy sets a valid proxy or clears it.
    * Never both `proxy` and `proxyInvalid`. */
   proxyInvalid?: string
+  /** True when the user closed this profile to programs: the control socket
+   * refuses to read it or act on it (agent-access.ts). Absent = open. */
+  closedToAgents?: true
 }
 
 /** The preset theme colors offered in Settings. Any valid hex is accepted by
@@ -121,7 +124,7 @@ export function normalizeProfiles(raw: unknown): Profile[] {
   const list = Array.isArray(raw) ? raw : []
   for (const item of list) {
     if (!item || typeof item !== 'object') continue
-    const { id, label, themeId, color, encrypted, origin, terminalCwd, proxy, proxyInvalid } =
+    const { id, label, themeId, color, encrypted, origin, terminalCwd, proxy, proxyInvalid, closedToAgents } =
       item as {
       id?: unknown
       label?: unknown
@@ -132,6 +135,7 @@ export function normalizeProfiles(raw: unknown): Profile[] {
       terminalCwd?: unknown
       proxy?: unknown
       proxyInvalid?: unknown
+      closedToAgents?: unknown
     }
     if (typeof id !== 'string' || id.trim() === '') continue
     if (typeof label !== 'string' || label.trim() === '') continue
@@ -146,7 +150,9 @@ export function normalizeProfiles(raw: unknown): Profile[] {
       ...(encrypted === true ? { encrypted: true } : {}),
       ...(origin === 'automation' ? { origin: 'automation' as const } : {}),
       ...(typeof terminalCwd === 'string' && terminalCwd.startsWith('/') ? { terminalCwd } : {}),
-      ...readProxyFields(id, proxy, proxyInvalid)
+      ...readProxyFields(id, proxy, proxyInvalid),
+      // Fails closed: anything but an absent or false value keeps agents out.
+      ...(closedToAgents ? { closedToAgents: true as const } : {})
     })
   }
   const def = out.find((p) => p.id === DEFAULT_PROFILE_ID) ?? {
@@ -308,6 +314,21 @@ export function setProfileProxy(profiles: Profile[], id: string, proxy: string |
     // A valid value or a clear also lifts the fail-closed marker.
     const { proxy: _p, proxyInvalid: _i, ...rest } = p
     return proxy === null ? rest : { ...rest, proxy }
+  })
+}
+
+/** Return a new list with profile `id` open (true) or closed (false) to socket
+ * callers. Throws on unknown id. */
+export function setProfileAgentAccess(
+  profiles: Profile[],
+  id: string,
+  allowed: boolean
+): Profile[] {
+  if (!findById(profiles, id)) throw new Error(`unknown profile: ${id}`)
+  return profiles.map((p) => {
+    if (p.id !== id) return p
+    const { closedToAgents: _c, ...rest } = p
+    return allowed ? rest : { ...rest, closedToAgents: true as const }
   })
 }
 
