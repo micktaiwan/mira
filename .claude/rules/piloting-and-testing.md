@@ -23,7 +23,8 @@ $MIRA exec "document.title"             # exec-js on the pinned tab (or the acti
 $MIRA reload                            # reload the pinned tab (via exec-js) or the active one
 $MIRA shot /tmp/page.png [--full]       # PNG capture of the pinned/active tab (--full = whole document)
 $MIRA nav example.com                   # navigate the active tab
-$MIRA click --text 'Settings'           # REAL CDP mouse click (--selector, --at x,y, --nth n, --scroll)
+$MIRA click --text 'Settings'           # REAL CDP mouse click (--selector, --at x,y, --nth n, --timeout ms)
+$MIRA hover --text 'Menu'               # also: drag <from> <to>, scroll [down|up|top|bottom] [px]
 $MIRA wait --selector '[role=dialog]'   # wait instead of sleeping (--text, --url, --gone, --timeout ms)
 $MIRA batch @script.mira                # N lines over ONE connection (--keep-going)
 $MIRA commands                          # list-commands of the running build
@@ -81,9 +82,9 @@ a single connection: one line = what you would type after `mira`, `#` and blank 
 **And in a script, no more `sleep` and no more hand-built `MouseEvent`.** `mira wait`
 (`--selector` / `--text` / `--url`, plus `--gone` and `--timeout`) polls the page every 100 ms and
 returns the time actually waited; on timeout it says what it was looking for and for how
-long. `mira click` (`--selector` / `--text` / `--at x,y`, plus `--nth` and `--scroll`) is a real
-CDP click: the target is resolved in the page then clicked at its centre, and it refuses, saying so,
-when the element is invisible, outside the viewport or covered — instead of clicking into nothing and
+long. `mira click` (`--selector` / `--text` / `--at x,y`, plus `--nth` and `--timeout`) is a real
+CDP click: the target is resolved in the page (open shadow roots included) then clicked at its centre. It waits up to 2 s for the target and scrolls to it when off screen or covered, then refuses, saying so,
+when the element is still invisible, out of reach or covered — instead of clicking into nothing and
 answering `ok`. Full examples: the `.mira` scripts under `scratchpad/`.
 
 ⚠️ `wait`'s polling is made of **many short evaluations**, never one long `await`

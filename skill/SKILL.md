@@ -76,9 +76,10 @@ mira exec --out /tmp/x.json "JSON.stringify(rows)"  # write the result alone to 
                                        # Wrap the code in JSON.stringify(...) when the file is for a
                                        # JSON parser.
 mira press e --mod meta,shift          # a REAL keystroke (CDP, isTrusted) — for keyboard-driven web apps
-mira click --text 'Settings'           # a REAL mouse click (CDP) — also --selector <css>, --at x,y, --nth n, --scroll (--selector is plain CSS: `:has-text()` / `:contains()` are invalid, match a label with --text)
+mira click --text 'Settings'           # a REAL mouse click (CDP) — also --selector <css>, --at x,y, --nth n, --timeout ms; waits for the target and scrolls to it (--selector is plain CSS: `:has-text()` / `:contains()` are invalid, match a label with --text)
 mira snap                              # the page as a numbered list of what you can act on + its visible text
 mira click 12                          # click element [12] of the last snap
+mira hover --text 'Menu'               # pointer left on it (menus, tooltips); also: mira drag <from> <to>, mira scroll [down|up|top|bottom] [px]
 mira frames                            # the tab's iframes, numbered (#0 = top), cross-origin ones included
 mira exec "…" --frame 1                # --frame <n|url piece> on exec/snap/click/type/select/wait/upload
 mira upload r.pdf --click "Add receipt" --frame 1   # click + answer the native file chooser, no dialog
@@ -295,6 +296,9 @@ rewrites any programmatic value (see the `execCommand` note further down).
 **A "Load more" button that `click --text` reports as `no match` in a background tab may simply not be rendered yet** (lazy content that only loads when the page is visible; `exec` counting the button also gives 0). Navigate in the session window (`mira nav <url>`), then `mira click --text '…'`.
 
 **Never retype or retranscribe a tab uuid** (a hand-copied id with one wrong character answers `unknown tab` exactly like a closed tab, and the hint blames a closed tab): store it once (`T=$(...)`, `export MIRA_TAB=...`, or `eval "$(mira use --url <substr>)"`) and reuse the variable; before concluding a tab was closed, compare the id with `mira tabs --all`. **A tab that vanished (`unknown tab: <id>`) was closed**, by the site mid-flow (a redirect, a popup that replaced itself, a session timeout) or by the user or a Mira restart. **A tab id is only good for the turn that read it: an id carried over from an earlier turn or day is stale by default**, so re-resolve the page by URL (`eval "$(mira use --url <substr>)"`, or `mira tabs --all | grep <substr>`: plain `mira tabs` lists one window, so a tab in another profile looks gone) instead of reusing the remembered id. Do not keep retrying `--tab <id>`: if no tab matches, the page is gone, so `mira open <url>` and pin the new id (`MIRA_TAB`).
+**The id `mira open` prints can already be dead**: a single-page app (Gmail) may fold the new tab into one it already has open on that site, so the first `mira exec --tab <id>` answers `unknown tab`. Right after an `open`, pin the tab by URL (`eval "$(mira use --url <substr>)"`) instead of the printed id.
+
+**Gmail: a reply draft opens in its thread, not by draft id.** `#drafts?compose=<draftId>` on a reply draft lands on the inbox and then an empty `compose=new`; open `https://mail.google.com/mail/u/<n>/#all/<threadId>` (the draft shows at the bottom of the thread). `#drafts?compose=<id>` only works for a standalone draft with no parent thread.
 
 **A popup opened by a click (OAuth consent, SSO) may be unreachable.** It can open off-screen (top-left corner) and not appear in `list-tabs`, so no `--tab` can target it. Do not retry the click. Look for a way to avoid the popup (an already-authenticated session, a redirect flow instead of a popup, or `mira exec` reading the page's `window.open` target URL to open it as a normal tab)). Recipe for a `window.open`-based flow: in the opener tab, `mira exec` replaces `window.open` with a fake window object whose `location.replace`/`href` setter stores the URL in a global (the page typically sets the popup's location after opening it), trigger the click, read the stored URL, then `mira open` it as a normal tab **in the same profile** (the callback reaches the opener through the same origin, `postMessage` or storage), and finish on the opener page. If none exists, say the step is the user's.
 
@@ -613,10 +617,9 @@ before concluding.
   (`[aria-label^="Show or hide password"]`) is clicked: `input.value` then holds the mask, not the
   secret, so a hash or a comparison of it is wrong without any error. Reveal first, read, re-hide.
 - **A login page can hold several forms with an email input** (sign in plus "create a password" or "forgot password"), so `document.querySelector('input[type=email]')` returns the first one in the DOM, which may be the wrong form: the script reports success, the right form stays empty and its submit button stays disabled. Before scripting a fill, list the candidates (`[...document.querySelectorAll('input')].map(i => [i.type, i.id, i.closest('form')?.id])`) and target the field by id, or scope the lookup to the form that holds the password input (`pwd.closest('form').querySelector('input[type=email],input[type=text]')`). Check the submit button's `disabled` state afterwards instead of trusting a `clicked` return.
-- **A disabled button says why in a tooltip: `mira hover` it, then read `[role=tooltip]`.** When `hover` is not enough (a trigger that only listens to its own pointer events): when an action is greyed
-  out, the reason hangs on its tooltip trigger (Base UI marks it `[data-base-ui-tooltip-trigger]`) and
-  never shows up in the page text. Fire the
-  pointer events yourself to make it render, then read it:
+- **A disabled button says why in a tooltip, never in the page text: `mira hover` its trigger, then read
+  `[role=tooltip]`.** (Base UI marks the trigger `[data-base-ui-tooltip-trigger]`.) If no tooltip
+  shows, fire the pointer events on the trigger itself and read it again:
   `mira exec "(() => { const s = document.querySelector('[data-base-ui-tooltip-trigger]'); const r = s.getBoundingClientRect(); const o = {bubbles: true, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2, pointerType: 'mouse', isPrimary: true}; for (const e of ['pointerover', 'pointerenter', 'pointermove']) s.dispatchEvent(new PointerEvent(e, o)); return 'hovered'; })()"`,
   then read `[role=tooltip]`. Guessing the reason instead costs several wrong fixes in a row.
 - **Calling `mira` from an app or a launchd job, not a terminal**: `~/.local/bin/mira` is a node script
@@ -683,7 +686,7 @@ before concluding.
   calls.** A 250-character sentence is 250 round trips with `press`, several minutes; `type` is one
   call that clicks the field for real, selects what is there and inserts the text through CDP.
   **`document.execCommand('insertText', false, '<text>')` is the fallback**, for a field `snap`
-  does not see (iframe, shadow DOM): it works on React and controlled forms (Typeform, Notion, most
+  does not see (iframe, closed shadow root): it works on React and controlled forms (Typeform, Notion, most
   SPAs), but not everywhere. Seen on an e-mail field that turns addresses into tags: the
   text was in the DOM value, the form had not seen it and its submit button stayed disabled, while
   `mira type` followed by `mira press ,` produced the tags. So after an `execCommand`, read the
