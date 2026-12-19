@@ -365,6 +365,9 @@ maximum texture (16384 px) comes back cut off, and the result says `clamped: tru
 passing a partial image off as the whole page; and nothing forces lazy content to load, so a page
 that renders on scroll is captured with its placeholders, exactly as the browser shows it.
 
+`fullPage` is refused on a tab that was never shown (a `-b` tab, viewport 0x0): Chromium leaves such a
+tab broken for good, its scroll no longer reaches the screen (`assertLaidOut`, `screenshot.ts`).
+
 ### Media (collect & download page media)
 
 The media gallery (shortcut `Cmd+Alt+Shift+M`) collects every media on the page from **two sources**, merged with provenance: the live **DOM** (images, video/audio + sources, inline SVG, CSS backgrounds, canvas exported to PNG) and a **continuous per-tab network buffer** (every image / audio-video / font response that transited the wire, metadata only — no bodies held). Each item's `sources` lists `dom`, `network`, or both.

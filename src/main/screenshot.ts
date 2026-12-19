@@ -114,6 +114,18 @@ export function clampCaptureSize(size: { width: number; height: number }): {
   return { width, height, clamped: width < size.width || height < size.height }
 }
 
+/** Refuse a full-page capture of a tab that was never laid out (a `-b` tab never
+ * shown: its viewport is 0x0). `captureBeyondViewport` on such a tab leaves it
+ * broken for good: once shown, its root scroll moves in the DOM but the pixels
+ * stay where they were, with a blank area growing above them, and neither a
+ * reload, a navigation nor another capture cures it. Reproduced 2026-12-19
+ * against control tabs; a hidden tab that was shown once is not affected. An
+ * unknown viewport is refused too: the damage outlasts the missing picture. */
+export function assertLaidOut(viewport?: { clientWidth: number; clientHeight: number }): void {
+  if (viewport && viewport.clientWidth > 0 && viewport.clientHeight > 0) return
+  throw new Error('capture came back empty: this tab has never been shown, so it has no layout')
+}
+
 /** Pixel size of a PNG, read from its IHDR chunk (bytes 16-23). Pure. The size a
  * capture reports must be the file's, not the CSS size it was asked for: on a
  * Retina display the file is devicePixelRatio times larger, and a caller that

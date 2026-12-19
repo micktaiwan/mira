@@ -43,6 +43,7 @@ import { CHROME_PARTITION } from './chrome-session'
 import { changeWindowFullScreen, changeWindowMaximized } from './window-state'
 import {
   captureWhenPainted,
+  assertLaidOut,
   clampCaptureSize,
   pngDimensions,
   resolveScreenshotPath,
@@ -7094,7 +7095,9 @@ export class ProfileManager {
       const metrics = (await wc.debugger.sendCommand('Page.getLayoutMetrics')) as {
         cssContentSize?: { width: number; height: number }
         contentSize?: { width: number; height: number }
+        cssLayoutViewport?: { clientWidth: number; clientHeight: number }
       }
+      assertLaidOut(metrics.cssLayoutViewport)
       const content = metrics.cssContentSize ?? metrics.contentSize
       if (!content) throw new Error('page layout metrics unavailable')
       const { width, height, clamped } = clampCaptureSize(content)

@@ -3,6 +3,7 @@ import {
   parseScreenshotParams,
   resolveScreenshotPath,
   screenshotFileName,
+  assertLaidOut,
   clampCaptureSize,
   pngDimensions,
   MAX_CAPTURE_PX,
@@ -191,6 +192,17 @@ describe('captureWhenPainted', () => {
       )
     ).rejects.toThrow('no active tab')
     expect(n).toBe(1)
+  })
+})
+
+describe('assertLaidOut', () => {
+  it('accepts a tab that has a viewport, hidden or not', () => {
+    expect(() => assertLaidOut({ clientWidth: 705, clientHeight: 648 })).not.toThrow()
+  })
+
+  it('refuses a tab never shown, which a full-page capture would break for good', () => {
+    expect(() => assertLaidOut({ clientWidth: 0, clientHeight: 0 })).toThrow(/never been shown/)
+    expect(() => assertLaidOut(undefined)).toThrow(/never been shown/)
   })
 })
 

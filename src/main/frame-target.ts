@@ -184,7 +184,7 @@ export function pickFrame(frames: FrameInfo[], spec: FrameSpec): FrameInfo | { e
   const list = (): string => frames.map(describe).join('; ')
   if (spec.kind === 'index') {
     const f = frames[spec.index]
-    if (!f) return { error: `no frame #${spec.index} (${frames.length} frame(s): ${list()})` }
+    if (!f) return { error: `no frame #${spec.index} (${frames.length} frame(s): ${list()}); indexes change when the page navigates or a frame closes, re-run \`mira frames\` instead of retrying` }
     return f
   }
   // An exact name wins; otherwise a substring of the url or of the name (a frame
