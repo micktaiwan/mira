@@ -589,48 +589,20 @@ async function main() {
     ).catch((e) => die(e.message, 2))
     if (!tabs.ok) return die(JSON.stringify(tabs), 1)
     if (!tabs.activeId) return die(`window ${pick.windowId} has no active tab`, 1)
-    await assertTabTargeting(tabs.activeId, pick.windowId)
-    return tabs.activeId
-  }
-
-  // Resolving the right window is worthless if the running Mira then ignores the
-  // target. A build older than the tab-targeted `navigate` opens the new tab in
-  // its own focused window instead — which means the page LOADS under another
-  // profile's session, cookies and history included. That is the leak, and it is
-  // silent: the response looks like a success.
-  //
-  // So before sending the real url we open `about:blank` at the target and check
-  // where it landed. about:blank carries nothing, and the probe is closed right
-  // after. A build that fails it gets a refusal naming the fix, never a page.
-  const assertTabTargeting = async (targetTab, expectedWindow) => {
-    const probe = await call(
-      {
-        command: 'navigate',
-        params: { url: 'about:blank', newTab: true, background: true, tabId: targetTab }
-      },
-      socketPath,
-      timeoutMs
-    ).catch((e) => die(e.message, 2))
-    if (!probe.ok || !probe.id)
-      return die(`could not probe tab targeting: ${JSON.stringify(probe)}`, 2)
-    const where = await call(
-      { command: 'list-tabs', params: { windowId: expectedWindow } },
-      socketPath,
-      timeoutMs
-    ).catch((e) => die(e.message, 2))
-    const landed = (where.tabs ?? []).some((t) => t.id === probe.id)
-    await call({ command: 'close-tab', params: { tabId: probe.id } }, socketPath, timeoutMs).catch(
-      () => null
-    )
-    if (!landed) {
-      return die(
-        'the running Mira ignores the target window: a probe tab opened somewhere else.\n' +
-          'Opening the page would load it under ANOTHER profile (its cookies, its history).\n' +
-          'Refusing. The fix is in the working tree but not in the running build — rebuild and\n' +
-          'restart Mira, then retry.',
-        2
-      )
+    if (tabs.windowId !== pick.windowId || !tabs.tabs?.some((t) => t.id === tabs.activeId))
+      return die('could not verify the active tab of the requested window', 2)
+    if (tabs.tabTargeting !== true) {
+      // Older builds never advertised targeting. With no URL, neither generation
+      // can navigate. Only a build supporting tabId rejects it before empty input.
+      const probe = await call(
+        { command: 'navigate', params: { windowId: pick.windowId, tabId: '' } },
+        socketPath,
+        timeoutMs
+      ).catch((e) => die(e.message, 2))
+      if (probe.ok !== false || probe.error !== '"tabId" must be a non-empty string')
+        return die('cannot verify tab targeting in the running Mira; refusing to risk another profile', 2)
     }
+    return tabs.activeId
   }
 
   switch (command) {
@@ -1042,12 +1014,25 @@ async function main() {
       // also what picks the window).
       const url = positionals[0]
       if (!url) return die('open needs a url', 2)
-      return send(
-        buildNav(url, await navTargetTab(), { newTab: true, background: background(flags) }),
-        {
-          json
-        }
-      )
+      // With no pin, the anchor is just the user's active tab, borrowed to pick the
+      // window: the new tab opens beside it, wherever it sits in the list (often at
+      // the bottom). A plain new tab belongs at the head, like Cmd+T, so move it there.
+      const pinned = Boolean(tabId)
+      const req = buildNav(url, await navTargetTab(), {
+        newTab: true,
+        background: background(flags)
+      })
+      if (pinned || !req.params.tabId) return send(req, { json })
+      const res = await call(req, socketPath, timeoutMs).catch((e) => die(e.message, 2))
+      if (res.ok && res.id) {
+        const top = await call(
+          { command: 'move-tab-to-top', params: { id: res.id } },
+          socketPath,
+          timeoutMs
+        ).catch((e) => ({ ok: false, error: e.message }))
+        if (!top.ok) process.stderr.write(`mira: tab opened but not moved to the top: ${top.error}\n`)
+      }
+      return report(res, { json })
     }
 
     case 'focus': {

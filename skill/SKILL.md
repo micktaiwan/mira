@@ -124,8 +124,10 @@ for the human (Cmd+Q is one key away from Cmd+W); scripts skip it.
 **None of these commands brings Mira to the front.** A command that arrives through the socket
 does its work without ever activating the app: the user keeps typing in their editor while tabs
 open, pages load, keys are sent. On top of that, `-b` (`--background`) on `mira open` opens the tab
-**hidden**: the window does not even switch to it, so nothing moves on screen — the default mode
-for testing a page.
+**in the background**. The active page stays put. You can use the returned id immediately.
+The sidebar waits 500 ms before showing a scripted background tab, so quick opens and closes
+do not shift the list. During that delay `list-tabs` marks the tab with `sidebarPending: true`.
+Selecting or revealing the tab shows its row immediately.
 
 **A window the socket creates opens below the frontmost one, not on top** (`open-profile` on a
 closed profile, `detach-tab`, a session window). It stays fully drivable while covered: `exec`,
@@ -432,7 +434,9 @@ which is not necessarily the right one (`docs/socket.md`, § Targeting).
 
 **The CLI refuses to guess.** When several profiles have an open window and no target is named,
 `mira nav` and `mira open` exit with an error listing the windows and their labels, instead of
-picking one. Three ways to name the target, in order of preference:
+picking one. For a window or profile target, the CLI checks the window and support for
+`navigate` with `tabId` without creating a temporary tab. It refuses if it cannot verify
+the target. Three ways to name the target, in order of preference:
 
 ```bash
 mira open <url> --profile personal  # matches the profile LABEL (or an id prefix)

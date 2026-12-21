@@ -366,6 +366,7 @@ import {
 } from './input-delivery'
 import { SessionWindowRegistry, firstUserWindow, sessionWindowProfile } from './session-windows'
 import { TabUpdates } from './tab-updates'
+import { SidebarRows } from './sidebar-rows'
 import { inputReadiness, underlaysSurvive, viewShown } from './input-underlay'
 import { locationAuthStatus, requestLocationAuthorization } from './mac-location'
 import { extractionScript, type SkillSource } from './skills'
@@ -591,6 +592,7 @@ interface ProfileWindow {
    * resending the text. '' = no active search; cleared by stopFindInPage. */
   findText: string
   tabUpdates: TabUpdates
+  sidebarRows: SidebarRows
   /** Resize-layout throttle (see scheduleLayout): true while inside a ~1-frame
    * window during which further resize events are coalesced. */
   layoutThrottled: boolean
@@ -965,7 +967,7 @@ export class ProfileManager {
       let state: string
       if (failedUrl) state = `the tab shows Mira's error page: the load of ${failedUrl} failed (host unreachable or refused)`
       else if (wc.isLoading()) state = `the page is still loading (${wc.getURL()}): the host may be unreachable, check the network path and \`curl -m 5\` it`
-      else return Promise.reject(error)
+      else state = 'exec is capped at 5 s even when the page is loaded: never wait inside exec, use `mira wait --selector/--text --timeout <ms>` then a synchronous exec'
       throw new Error(`${message}; ${state}`)
     }
   }
@@ -2239,6 +2241,7 @@ export class ProfileManager {
       kovaFocusPending: false,
       findText: '',
       tabUpdates: new TabUpdates(ProfileManager.PUSH_DEBOUNCE_MS),
+      sidebarRows: new SidebarRows(),
       layoutThrottled: false,
       layoutPending: false,
       tooltip: null,
@@ -2378,6 +2381,7 @@ export class ProfileManager {
       if (closeQuitsApp) app.quit()
     })
     window.on('closed', () => {
+      profileWindow.sidebarRows.clear()
       // A window destroyed without 'close' (closeWindowAndWait's destroy()) still
       // frees its terminal, so its claude never outlives it.
       if (profileWindow.kovaPaneId !== null) {
@@ -2742,15 +2746,7 @@ export class ProfileManager {
       // opener's URL as httpReferrer, as Chrome does for a target=_blank open —
       // some outbound gateways (LinkedIn's safety/go) 404 without it.
       // decision.background is the Cmd+click case: load it behind and stay put.
-      this.newTabIn(
-        host,
-        decision.url,
-        false,
-        tab.id,
-        decision.background,
-        decision.referrer,
-        decision.post
-      )
+      this.newTabIn(host, decision.url, false, tab.id, decision.background, decision)
       return { action: 'deny' }
     })
     // A blank tab (empty stored url) shows Mira's home page — the session summary —
@@ -2820,8 +2816,7 @@ export class ProfileManager {
     focusChrome = false,
     afterId?: string,
     background = false,
-    httpReferrer?: string,
-    post?: PostLoad
+    options: { origin?: CommandOrigin; referrer?: string; post?: PostLoad } = {}
   ): TabMeta {
     const prevActiveId = pw.state.activeId
     const now = Date.now()
@@ -2848,7 +2843,14 @@ export class ProfileManager {
     if (pw.state.activeId === tab.id) pw.state = stampActiveTab(pw.state, now)
     // The active tab may have changed: a pinned tab armed by Cmd+W is disarmed.
     pw.closeArmedId = null
-    this.materializeTab(pw, tab, httpReferrer, post)
+    if (background && options.origin === 'external' && pw.state.activeId !== tab.id) {
+      pw.sidebarRows.defer(tab.id, () => this.pushTabs(pw))
+    }
+    console.log(
+      `[mira-tab] open tab=${tab.id} window=${pw.windowId} origin=${options.origin ?? 'internal'}` +
+        ` background=${background} deferred=${pw.sidebarRows.pending(tab.id)}`
+    )
+    this.materializeTab(pw, tab, options.referrer, options.post)
     if (!background) {
       // Only the foreground path changed the active tab; skip the extension notify
       // (and any focusChrome) when opening in background so nothing steals focus.
@@ -4192,6 +4194,7 @@ export class ProfileManager {
       // icons (a restored tab may still carry a remote one from before).
       favicon: chromeSafeImageUrl(wantsProxy, t.favicon),
       loaded: pw.views.has(t.id),
+      ...(pw.sidebarRows.pending(t.id) ? { sidebarPending: true } : {}),
       kind: t.id === pw.settingsTabId ? 'settings' : 'web',
       pinned: t.pinned === true,
       keepAwake: t.keepAwake === true,
@@ -4224,6 +4227,8 @@ export class ProfileManager {
   private pushTabs(pw: ProfileWindow): void {
     pw.tabUpdates.clear()
     if (pw.window.isDestroyed()) return
+    const change = pw.sidebarRows.update(pw.state, pw.folders, pw.windowId)
+    if (change) console.log(change)
     pw.window.webContents.send('mira:tabs-changed', {
       tabs: this.tabInfos(pw),
       activeId: pw.state.activeId,
@@ -5421,10 +5426,15 @@ export class ProfileManager {
    * it (see NavContext.newTabNearTab). The window is chosen by the target tab,
    * never by focus, which is what makes `mira open` land where a pinned session
    * expects. Never raises the window; `background` also leaves the tab hidden. */
-  private newTabNearTab(url: string, tabId: string, background: boolean): { id: string } {
+  private newTabNearTab(
+    url: string,
+    tabId: string,
+    background: boolean,
+    origin: CommandOrigin
+  ): { id: string } {
     const pw = this.ownerOf(tabId)
     if (!pw || pw.window.isDestroyed()) throw new Error(`unknown tab: ${tabId}`)
-    const tab = this.newTabIn(pw, url, false, tabId, background)
+    const tab = this.newTabIn(pw, url, false, tabId, background, { origin })
     return { id: tab.id }
   }
 
@@ -6202,7 +6212,12 @@ export class ProfileManager {
   private selectAdjacentTabIn(pw: ProfileWindow, direction: 1 | -1): { id: string | null } {
     // Walk the VISIBLE order (pinned, then expanded folders' tabs, then loose),
     // skipping the tabs of collapsed folders — the sidebar's top-to-bottom order.
-    const target = nextNavigableTabId(pw.state.tabs, pw.folders, pw.state.activeId, direction)
+    const target = nextNavigableTabId(
+      pw.sidebarRows.listed(pw.state.tabs),
+      pw.folders,
+      pw.state.activeId,
+      direction
+    )
     if (!target) return { id: null }
     // selectTabIn materializes the (possibly asleep) target, re-lays-out and saves.
     this.selectTabIn(pw, target, { focusPage: true })
@@ -6433,11 +6448,12 @@ export class ProfileManager {
     const tab = id ? pw.state.tabs.find((t) => t.id === id) : undefined
     if (!tab) return { revealed: false, tabId: null, showPanel: false, expandFolderId: null }
     const plan = planReveal(tab, pw.folders, pw.panelCollapsed)
+    const pending = pw.sidebarRows.release(tab.id)
     if (plan.expandFolderId) {
       pw.folders = setFolderCollapsedPure(pw.folders, plan.expandFolderId, false)
     }
     if (plan.showPanel) this.toggleTabsPanelIn(pw, false)
-    else if (plan.expandFolderId) {
+    else if (plan.expandFolderId || pending) {
       this.pushTabs(pw)
       this.saveSession(pw)
     }
@@ -6835,15 +6851,7 @@ export class ProfileManager {
     if (!target) return { action: 'allow' }
     // Same foreground/background rule as a page link: a Cmd+click inside an
     // extension popup loads behind. focusChrome is ignored on the background path.
-    this.newTabIn(
-      target,
-      decision.url,
-      true,
-      undefined,
-      decision.background,
-      decision.referrer,
-      decision.post
-    )
+    this.newTabIn(target, decision.url, true, undefined, decision.background, decision)
     return { action: 'deny' }
   }
 
@@ -7228,7 +7236,7 @@ export class ProfileManager {
         }
       },
       loadUrlInTab: (url, tabId) => this.loadUrlInTab(url, tabId),
-      newTabNearTab: (url, tabId, background) => this.newTabNearTab(url, tabId, background),
+      newTabNearTab: (url, tabId, background) => this.newTabNearTab(url, tabId, background, origin),
       reloadTab: (tabId, ignoreCache) => this.reloadTab(tabId, ignoreCache),
       focusAddressBar: () => {
         if (!target || target.window.isDestroyed()) throw new Error('no target window')
@@ -8055,14 +8063,14 @@ export class ProfileManager {
         // url can be typed straight away — and brings Mira forward. Reserved for
         // the UI origin: a socket/MCP `new-tab` / `navigate {newTab}` opens the tab
         // for real but never foregrounds the app (foreground-policy.ts).
-        // background:true additionally leaves the tab hidden: the window does not
-        // even switch to it, so nothing changes on screen at all.
+        // A scripted background open keeps the active page and delays the row.
         const tab = this.newTabIn(
           target,
           url ?? this.appSettings.homeUrl,
           !background && raiseAllowed,
           undefined,
-          background
+          background,
+          { origin }
         )
         // A freshly opened tab is always materialized (loaded), a web tab, never
         // born pinned, kept-awake, in a folder, or (yet) making sound. `loading`

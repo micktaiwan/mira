@@ -4,6 +4,7 @@ import type { TabInfo, BookmarkNode } from '../../preload/index.d'
 function sameRow(a: TabInfo, b: TabInfo): boolean {
   return (
     a.title === b.title &&
+    a.sidebarPending === b.sidebarPending &&
     a.url === b.url &&
     a.favicon === b.favicon &&
     a.loaded === b.loaded &&
@@ -40,6 +41,7 @@ export function groupTabs(tabs: TabInfo[]): {
   const looseTabs: TabInfo[] = []
   const byFolder = new Map<string, TabInfo[]>()
   for (const t of tabs) {
+    if (t.sidebarPending) continue
     if (t.pinned) pinnedTabs.push(t)
     else if (t.folderId === null) looseTabs.push(t)
     else {

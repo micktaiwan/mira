@@ -628,12 +628,14 @@ describe('list-tabs', () => {
     const registry = createCommandRegistry()
     const result = registry.execute('list-tabs', { windowId: 'fake-window' }, ctx) as {
       ok: true
+      tabTargeting: boolean
       windowId: string
       tabs: unknown[]
       activeId: string
     }
     expect(result.ok).toBe(true)
     expect(result.windowId).toBe('fake-window')
+    expect(result.tabTargeting).toBe(true)
     expect(result.tabs).toHaveLength(1)
     expect(result.activeId).toBe('tab-1')
   })

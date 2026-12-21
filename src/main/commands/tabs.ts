@@ -21,6 +21,8 @@ export type TabKind = 'web' | 'settings'
  * of the persisted tab metadata. `kind` distinguishes the internal Settings tab. */
 export interface TabInfo {
   id: string
+  /** Scripted background tab waiting briefly for its sidebar row. */
+  sidebarPending?: boolean
   title: string
   url: string
   favicon: string | null
@@ -536,14 +538,15 @@ export const tabsCommands: CommandMap<CommandContext> = {
       const resolved = windowForProfile(ctx.listWindows(), profileId.trim())
       if ('error' in resolved) return { ok: false, error: resolved.error }
       try {
-        return { ok: true, ...ctx.listTabsIn(resolved.windowId) }
+        return { ok: true, tabTargeting: true, ...ctx.listTabsIn(resolved.windowId) }
       } catch (error) {
         return fail(error)
       }
     }
     if (windowId !== undefined) {
       try {
-        return { ok: true, ...ctx.listTabsIn(windowId.trim()) }
+        // The CLI can verify navigate(tabId) support without opening a probe tab.
+        return { ok: true, tabTargeting: true, ...ctx.listTabsIn(windowId.trim()) }
       } catch (error) {
         return fail(error)
       }

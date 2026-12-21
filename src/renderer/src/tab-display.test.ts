@@ -50,3 +50,15 @@ it('keeps the first matching favorite even across a folder boundary', () => {
     ]).get(first.url)
   ).toBe(first)
 })
+
+it('keeps pending rows addressable without displaying them on a page update', () => {
+  const a = tab('a')
+  const b = tab('b')
+  const pending = { ...tab('tmp'), sidebarPending: true }
+  const live = { ...pending, title: 'Loaded' }
+  const rows = mergeRows([a, pending, b], [live], true)
+  expect(rows[1]).toBe(live)
+  expect(groupTabs(rows).looseTabs).toEqual([a, b])
+  const shown = { ...live, sidebarPending: undefined }
+  expect(groupTabs(mergeRows(rows, [a, shown, b], false)).looseTabs).toEqual([a, shown, b])
+})

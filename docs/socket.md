@@ -109,7 +109,15 @@ native swizzle in `src/main/mac-activation.ts`.
 
 Note the two different things `background:true` means on `new-tab` / `navigate`:
 not foregrounding the APP is now automatic, while `background` additionally keeps
-the window from switching onto the new tab, so nothing changes on screen at all.
+the window from switching onto the new tab. An external background tab is immediately
+available to commands. Its sidebar row waits 500 ms so a short operation can finish
+and close it without shifting the list. During that time `list-tabs` reports
+`sidebarPending: true` on that tab. Selecting or revealing it shows the row immediately.
+
+To diagnose unexpected movement, correlate `command.log` with the timestamped
+`[mira-tab]` open/close events and `[mira-sidebar]` changes in
+`<userData>/logs/main-*.log`. The latter give the window, row counts, first changed
+index (zero-based), old and new tab ids there, and active id. They omit URLs and titles.
 
 ## Targeting: which window, which tab
 
@@ -125,6 +133,9 @@ commands that can take an explicit target id should be preferred:
   `windowId` (from `list-windows`) to list ANY open window's strip — so every tab
   is discoverable without focusing each window first. An unknown id fails with
   `unknown window: <id>` rather than falling back to the focused window.
+  A targeted response includes `tabTargeting: true` when `navigate` supports `tabId`.
+  On older builds the CLI checks validation without a URL. An expected `FAIL` for
+  an empty tab id in `command.log` comes from this compatibility check.
   `profileId` (from `list-profiles`) lists that profile's window instead: errors
   `profile not open: <id>`, or, for a profile with several windows, the list of
   their ids to pass as `windowId`. Any other key is refused (`unknown param`):
@@ -281,7 +292,7 @@ Disabling snaps any magnified tab back to 100%.
 | Command                                  | Params                | Effect / result                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ---------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `list-tabs`                              | `windowId?`, `profileId?` | `{tabs, activeId, panelCollapsed}` — tabs of the target window, with their UUID ids. Each tab carries `openedAt` / `lastActiveAt` / `updatedAt` (epoch ms, or null — see **Tab ages** below). With `windowId` (from `list-windows`), lists that window instead and echoes it back; with `profileId`, that profile's only window (echoed the same way); errors: `unknown window: <id>`, `profile not open: <id>`, `unknown param`                                                                                                                                                         |
-| `new-tab`                                | `url?`, `background?` | open a tab (default: home). `background:true` opens it hidden: the window does not even switch to it, so nothing changes on screen. (A socket `new-tab` never foregrounds Mira either way — see **Foreground** above.)                                                                                                                                                                                                                                                    |
+| `new-tab`                                | `url?`, `background?` | open a tab (default: home). `background:true` keeps the active page and briefly defers the sidebar row. (A socket `new-tab` never foregrounds Mira either way — see **Foreground** above.)                                                                                                                                                                                                                                                    |
 | `select-tab`                             | `id`                  | activate a tab **in the focused window only** (wakes it if asleep). To activate a tab in ANY window, use `activate-tab`.                                                                                                                                                                                                                                                                                                                                                  |
 | `activate-tab`                           | `id` (or `tabId`)     | make a tab the VISIBLE/active tab in its own window, wherever it lives — the cross-window counterpart to `select-tab`. Does NOT raise the window or activate the app (see **Foreground** above); pair with `focus-app` if you really want Mira in front. Not needed before `press-key` / `click`: they reach a background tab without selecting it. `{windowId, id}`. Errors: `unknown tab`                                                                                                |
 | `copy-active-url`                        | —                     | copy the active tab's url to the OS clipboard and flash a "Copied!" toast. Also what Cmd+L (`focus-address-bar`) fires. `{url}`. Errors: `no url to copy` (nothing active, or no url yet)                                                                                                                                                                                                                                                                                    |

@@ -3,6 +3,7 @@ import { ElectronAPI } from '@electron-toolkit/preload'
 /** One tab as the chrome renders it (mirrors TabInfo in the command registry). */
 export interface TabInfo {
   id: string
+  sidebarPending?: boolean
   title: string
   url: string
   favicon: string | null

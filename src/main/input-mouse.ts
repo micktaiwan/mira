@@ -318,7 +318,7 @@ export function clickTargetScript(
     }
     // A hidden page (background tab) may not have rendered lazy content (infinite scroll,
     // 'Load more' buttons): say so instead of a bare 'no match'.
-    return { ok: false, retry: true, reason: document.hidden ? 'no match, and the page is hidden: lazy-loaded content (a Load more button) may not be rendered in a background tab; redo it in the session window (mira nav <url>)' : 'no match' }
+    return { ok: false, retry: true, reason: document.hidden ? 'no match, and the page is hidden: lazy-loaded content (a Load more button) may not be rendered in a background tab; redo it in the session window (mira nav <url>)' : 'no match (--text matches one element: a label split across elements or with unusual separators needs a shorter fragment from a single element)' }
   }
   if (nth > visible.length) {
     return { ok: false, retry: true, reason: 'asked for match ' + nth + ' of ' + visible.length }
@@ -338,7 +338,8 @@ export function clickTargetScript(
     // and the click would go to that instead.
     const hit = deepHit(x, y)
     if (hit && !deepReaches(el, hit) && !deepContains(hit, el)) {
-      return { x, y, reason: 'the target is covered by <' + hit.tagName.toLowerCase() + '> at that point' }
+      const cover = (hit.innerText || '').trim().slice(0, 30)
+      return { x, y, reason: 'the target is covered by <' + hit.tagName.toLowerCase() + '>' + (cover ? ' ' + JSON.stringify(cover) : '') + ' at that point (click the cover instead with --text on its label, or use --at ' + Math.round(x) + ',' + Math.round(y) + ' to hit what sits there)' }
     }
     return { x, y }
   }

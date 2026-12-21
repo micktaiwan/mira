@@ -347,7 +347,10 @@ body {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 8px;
+  /* The 8px scrollbar gutter doubles as right padding. Keep it even when
+     the list fits so overflow never rewraps the pinned grid or tab titles. */
+  scrollbar-gutter: stable;
+  padding: 8px 0 8px 8px;
   /* Same profile tint as the toolbar (see profile-theme.ts). */
   background: var(--chrome-bg, var(--color-background-soft));
   border-right: 1px solid var(--ev-c-gray-3);
@@ -605,7 +608,7 @@ body {
 /* ---- Pinned tabs (grid of squares at the head of the tab list) ---------- */
 
 /* Pinned tabs render as compact favicon-only squares that flow across the
-   panel width and wrap into rows: 240px panel − 2×8px padding = 224px, so five
+   panel width and wrap into rows: 240px − 8px padding − 8px gutter − 1px border = 223px, so five
    40px squares + four 4px gaps (216px) per row. */
 .pinned-grid {
   list-style: none;
