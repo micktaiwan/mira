@@ -1221,6 +1221,15 @@ export function typePlan(tabId, positionals, flags) {
   if (flags.focused === true) {
     return buildType(tabId, null, positionals.join(' ') || flags.text, { focused: true })
   }
+  // The generic ref error echoes its argument, and here that argument is often
+  // the text to type (a password): answer with the way out instead.
+  if (flags.selector !== undefined || (positionals[0] !== undefined && !/^\d+$/.test(positionals[0]))) {
+    return {
+      error:
+        'type takes <ref> <text> (ref from `mira snap`), not a CSS selector: ' +
+        '`mira click --selector <css> [--frame <f>]` then `mira type --focused <text>` (no --frame)'
+    }
+  }
   return buildType(tabId, positionals[0], positionals.slice(1).join(' ') || flags.text)
 }
 
@@ -1796,7 +1805,11 @@ export function applyFrame(built, frameFlag) {
     return { error: `--frame does not apply to ${req.command}` }
   }
   if (req.command === 'type-text' && req.params?.focused) {
-    return { error: '--frame does not apply to type --focused (focus is wherever it is)' }
+    return {
+      error:
+        '--frame does not apply to type --focused: focus the field with `mira click --frame <f> --selector <css>`, ' +
+        'then type without --frame; if it stays empty, set it with `mira exec --frame <f>` and the native value setter'
+    }
   }
   const v = frameFlag.trim()
   const out = { ...req, params: { ...(req.params ?? {}), frame: /^\d+$/.test(v) ? Number(v) : v } }

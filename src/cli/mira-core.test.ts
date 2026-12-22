@@ -1009,6 +1009,16 @@ describe('typePlan — by ref, or into the focused element', () => {
     })
   })
 
+  it('refuses a missing or wrong ref without echoing the text, which may be a password', () => {
+    for (const built of [
+      typePlan(null, ['s3cret'], { selector: '#password' }),
+      typePlan(null, ['s3cret'], {})
+    ]) {
+      expect('error' in built && built.error).toContain('--focused')
+      expect(JSON.stringify(built)).not.toContain('s3cret')
+    }
+  })
+
   it('--focused without text is an error', () => {
     expect(typePlan(null, [], { focused: true })).toEqual({ error: 'type --focused needs <text>' })
   })

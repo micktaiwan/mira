@@ -1,5 +1,5 @@
 ---
-description: "Drive Mira, a fully scriptable Chromium browser, through its `mira` CLI: target a tab, run JS in a page, open or navigate, extract text, act on a page by number (click, type, pick an option), capture a PNG. For pages behind a login that WebSearch and WebFetch cannot reach. Use when: 'look at the page I have open', 'in my browser', 'on LinkedIn', 'read this tab', 'regarde la page que j'ai ouverte', 'dans mon navigateur', 'lis cet onglet', or when the information sits behind the user's logged-in session."
+description: "Drive Mira, the user's Chromium browser and its logged-in sessions, through the `mira` CLI: read a tab, run JS, navigate, click, type, capture. Use when: 'the page I have open', 'dans mon navigateur', 'lis cet onglet', a message carries a `TabId`, or the information sits behind a login."
 ---
 
 # Mira — a scriptable browser

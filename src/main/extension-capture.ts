@@ -18,8 +18,8 @@
 //     calls getDisplayMedia; the session's display-media handler resolves the
 //     armed request to the ACTIVE TAB's main frame — video AND audio (Electron
 //     captures a WebFrameMain's audio on macOS, unlike system loopback).
-//     Unarmed getDisplayMedia requests are denied, which is what they got
-//     before this handler existed.
+//   - Plain web pages use the native macOS picker when available, otherwise
+//     Mira presents a chooser. No desktop source is selected automatically.
 
 import {
   BrowserWindow,
@@ -99,6 +99,26 @@ export function consumeArmedFrame(
   return nowMs <= deadline
 }
 
+/** Electron 44 reads opts.useSystemPicker on every getDisplayMedia request
+ * (lib/browser/api/session.ts). The system picker bypasses our handler, so
+ * keep it off while an extension needs the handler for a one-shot tab grant.
+ * Other frames must still choose a source in Mira during that short window. */
+export function displayPickerOptions(
+  pending: Map<string, number>,
+  platform = process.platform,
+  now = Date.now
+): { useSystemPicker: boolean } {
+  return {
+    get useSystemPicker() {
+      const time = now()
+      for (const [key, deadline] of pending) {
+        if (deadline < time) pending.delete(key)
+      }
+      return platform === 'darwin' && pending.size === 0
+    }
+  }
+}
+
 /** Hooks the capture backend needs from the profile world. */
 export interface CaptureHooks {
   /** The active tab's webContents of the profile window, or null. */
@@ -106,10 +126,8 @@ export interface CaptureHooks {
 }
 
 export class ExtensionCaptureService {
-  /** Armed tab-capture requests, keyed by frame (processId:routingId). */
-  private readonly pendingTabCapture = new Map<string, number>()
-  /** Sessions whose display-media handler + preload are installed. */
-  private readonly attached = new WeakSet<Session>()
+  /** Keep grants and picker state isolated between profile sessions. */
+  private readonly pendingTabCapture = new WeakMap<Session, Map<string, number>>()
   /** Global ipcMain handlers installed once. */
   private ipcInstalled = false
   /** On-disk frame preload, written once. */
@@ -126,8 +144,9 @@ export class ExtensionCaptureService {
    * registers its preloads (same Object.freeze(chrome) ordering constraint as
    * every main-world shim). Idempotent per session; best-effort. */
   attach(ses: Session, hooks: CaptureHooks): void {
-    if (this.attached.has(ses)) return
-    this.attached.add(ses)
+    if (this.pendingTabCapture.has(ses)) return
+    const pending = new Map<string, number>()
+    this.pendingTabCapture.set(ses, pending)
     try {
       this.registerPreload(ses)
     } catch (error) {
@@ -138,11 +157,7 @@ export class ExtensionCaptureService {
       const frame = request.frame
       const armed =
         frame !== null &&
-        consumeArmedFrame(
-          this.pendingTabCapture,
-          frameKey(frame.processId, frame.routingId),
-          Date.now()
-        )
+        consumeArmedFrame(pending, frameKey(frame.processId, frame.routingId), Date.now())
       const target = armed ? hooks.activeTab() : null
       if (target && !target.isDestroyed()) {
         // Tab capture: video + audio of the active tab. enableLocalEcho keeps
@@ -155,7 +170,7 @@ export class ExtensionCaptureService {
       // picker and hands back the chosen screen/window. Async: the callback is
       // resolved once the user picks (or cancels).
       void this.chooseDesktopForPage(callback)
-    })
+    }, displayPickerOptions(pending))
   }
 
   /** The two page->main channels, once per app (ipcMain is global). Senders
@@ -197,7 +212,9 @@ export class ExtensionCaptureService {
         return { ok: false, error: 'extension lacks the "tabCapture" permission' }
       const frame = event.senderFrame
       if (!frame) return { ok: false, error: 'no sender frame' }
-      armFrame(this.pendingTabCapture, frameKey(frame.processId, frame.routingId), Date.now())
+      const pending = this.pendingTabCapture.get(event.sender.session)
+      if (!pending) return { ok: false, error: 'capture unavailable for this session' }
+      armFrame(pending, frameKey(frame.processId, frame.routingId), Date.now())
       return { ok: true }
     })
   }

@@ -5,6 +5,7 @@ import {
   authorizeCaptureSender,
   consumeArmedFrame,
   desktopSourceTypes,
+  displayPickerOptions,
   extensionIdFromUrl,
   extensionMayCapture,
   pickDesktopSource
@@ -34,6 +35,32 @@ describe('pickDesktopSource', () => {
   it('falls back to the first window, and to null on nothing', () => {
     expect(pickDesktopSource([{ id: 'window:1:0', name: 'W' }])?.id).toBe('window:1:0')
     expect(pickDesktopSource([])).toBeNull()
+  })
+})
+
+describe('display picker routing', () => {
+  it('uses the macOS picker for pages and keeps extension tab grants session-local', () => {
+    const pending = new Map<string, number>()
+    const opts = displayPickerOptions(pending, 'darwin', () => 10)
+    expect(opts.useSystemPicker).toBe(true)
+    armFrame(pending, '1:2', 10)
+    expect(opts.useSystemPicker).toBe(false)
+    expect(displayPickerOptions(new Map(), 'darwin').useSystemPicker).toBe(true)
+    expect(consumeArmedFrame(pending, '1:2', 11)).toBe(true)
+    expect(opts.useSystemPicker).toBe(true)
+  })
+
+  it('restores the picker even when an armed extension never requests a stream', () => {
+    const pending = new Map<string, number>()
+    armFrame(pending, '1:2', 0)
+    const opts = displayPickerOptions(pending, 'darwin', () => TAB_CAPTURE_ARM_TTL_MS + 1)
+    expect(opts.useSystemPicker).toBe(true)
+    expect(pending.size).toBe(0)
+  })
+
+  it('retains the Mira picker on other platforms', () => {
+    expect(displayPickerOptions(new Map(), 'win32').useSystemPicker).toBe(false)
+    expect(displayPickerOptions(new Map(), 'linux').useSystemPicker).toBe(false)
   })
 })
 
