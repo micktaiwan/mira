@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest'
-import { interpretRuntimeEvaluate, PageEvalError } from './cdp-eval'
+import { describe, it, expect, vi } from 'vitest'
+import type { WebContents } from 'electron'
+import { evalInWebContents, interpretRuntimeEvaluate, PageEvalError } from './cdp-eval'
 
 describe('interpretRuntimeEvaluate', () => {
   it('returns a serialized value (returnByValue)', () => {
@@ -82,5 +83,26 @@ describe('interpretRuntimeEvaluate', () => {
         exceptionDetails: { exception: { description: 'ReferenceError: y is not defined' } }
       })
     ).toThrow('ReferenceError: y is not defined')
+  })
+})
+
+describe('evalInWebContents', () => {
+  it('never runs the code a second time after a timeout', async () => {
+    vi.useFakeTimers()
+    try {
+      const executeJavaScript = vi.fn(() => new Promise(() => {}))
+      const wc = {
+        debugger: { isAttached: () => true, sendCommand: () => new Promise(() => {}) },
+        executeJavaScript
+      } as unknown as WebContents
+      const outcome = expect(evalInWebContents(wc, 'button.click()')).rejects.toThrow(
+        /timed out after 5000ms/
+      )
+      await vi.advanceTimersByTimeAsync(20_000)
+      await outcome
+      expect(executeJavaScript).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

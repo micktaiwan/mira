@@ -73,11 +73,16 @@ export function interpretRuntimeEvaluate(reply: RuntimeEvaluateReply): unknown {
   return result.description
 }
 
+class EvalTimeoutError extends Error {}
+
 /** Reject if `p` doesn't settle within `ms`. Used to turn a silent hang into a
  * visible, diagnosable failure. */
 function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
+    const timer = setTimeout(
+      () => reject(new EvalTimeoutError(`${label} timed out after ${ms}ms`)),
+      ms
+    )
     p.then(
       (v) => {
         clearTimeout(timer)
@@ -115,7 +120,9 @@ export async function evalInWebContents(wc: WebContents, code: string): Promise<
       // same code again and surface Electron's generic "Script failed to
       // execute" instead of the real SyntaxError/TypeError — the exact reason
       // this path was undiagnosable. Only transport failures fall through.
-      if (error instanceof PageEvalError) throw error
+      // A timed-out script is still running in the page: running it again would
+      // click or POST twice.
+      if (error instanceof PageEvalError || error instanceof EvalTimeoutError) throw error
       console.warn(
         `[cdp-eval] Runtime.evaluate failed, falling back to executeJavaScript: ${error}`
       )

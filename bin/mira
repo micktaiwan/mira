@@ -474,6 +474,8 @@ async function main() {
   // active tab, which is the user's page: an explicit --tab that resolves to nothing is an error.
   if ('tab' in flags && typeof flags.tab !== 'string') return die('--tab needs a tab id (got none): the variable you passed is empty; `mira open` prints a JSON line, take its "id"', 2)
   if (typeof flags.tab === 'string' && flags.tab.trim() === '') return die('--tab needs a tab id, got an empty string: the variable you passed is empty (a failed `mira open | parse`?); refusing to fall back to the active tab', 2)
+  // An unquoted empty variable vanishes and `--tab` swallows the next argument (the JS to run).
+  if (typeof flags.tab === 'string' && /[\s(]/.test(flags.tab.trim())) return die('--tab needs a tab id, got what looks like code or text: the variable holding the id was empty, so --tab took the next argument', 2)
 
   if (!command || command === 'help' || flags.help) {
     process.stdout.write(
@@ -1030,7 +1032,12 @@ async function main() {
           socketPath,
           timeoutMs
         ).catch((e) => ({ ok: false, error: e.message }))
-        if (!top.ok) process.stderr.write(`mira: tab opened but not moved to the top: ${top.error}\n`)
+        if (!top.ok) {
+          const hint = /^unknown tab:/.test(String(top.error))
+            ? ' (this id is already dead, the site folded the new tab into another one: find the page by title in `mira tabs --all`, its URL may have been rewritten)'
+            : ''
+          process.stderr.write(`mira: tab opened but not moved to the top: ${top.error}${hint}\n`)
+        }
       }
       return report(res, { json })
     }
