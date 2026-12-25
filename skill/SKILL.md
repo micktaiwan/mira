@@ -91,7 +91,7 @@ mira batch @script.mira                # N lines over ONE connection: one proces
 mira console --level error --limit 50  # the page's captured console: console.*, 403/CORS/CSP, exceptions
 mira shot /tmp/page.png                # PNG capture of the pinned/active tab (--full = whole page)
 mira reload                            # reload the pinned or active tab (on the error page: retries the failed url)
-mira open example.com [-b]             # OPEN X → new tab, leaves the current tab alone (-b: hidden tab)
+mira open example.com [-b]             # OPEN X → new tab, leaves the current tab alone (-b: hidden tab; --bare: print the tab id alone)
                                        # several profiles open (the usual case): add --profile <label> or it is refused
 mira close-tab --tab <id>              # close ONE tab (not `close --tab`, which does not exist)
 mira nav example.com                   # "go to X" → loads in place, OVERWRITES the pinned/active tab (-n: new tab)
@@ -155,8 +155,8 @@ mira done                                        # close the session's windows
 `mira open` (and `nav -n`) puts the new tab in the user's existing window of that profile, says so
 on stderr, and returns the tab id: act on it with `--tab <id>` from then on, or the next tab verb
 creates the session window anyway. **stdout is a JSON line, not a bare id**
-(`{"ok":true,"url":...,"id":...}`): take `id` from it, e.g.
-`TAB=$(mira open <url> -b | python3 -c 'import json,sys; print(json.loads(sys.stdin.read().strip().splitlines()[-1])["id"])')`. A session window is only created when the profile has no window
+(`{"ok":true,"url":...,"id":...}`): to capture the id, add `--bare`,
+`TAB=$(mira open <url> -b --bare)`. A session window is only created when the profile has no window
 open. In-place `nav` still goes to the session window, so it never overwrites the user's active tab.
 The reason: one more window per session multiplies windows for nothing.
 - **`--tab "$T"` with an empty `$T` is refused** (exit 2): it used to fall back to the focused window's active tab, i.e. the user's page, so a failed `open | parse` made `shot`/`exec`/`click` act on the wrong page. Check `[ -n "$T" ]` after parsing; the `profile already open` line is on stderr, so parse stdout alone (`2>/dev/null` is fine only on the parse, never on a bare `open`).

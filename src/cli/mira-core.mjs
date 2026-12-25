@@ -39,7 +39,8 @@ export const BOOLEAN_FLAGS = new Set([
   'session',
   // type: --focused types into the element that has focus (iframes included).
   'focused',
-  // exec: --bare prints the result alone instead of the {ok,result} envelope
+  // exec: --bare prints the result alone instead of the {ok,result} envelope;
+  // open: the new tab id alone
   // (not --value: select already takes --value <v>).
   'bare',
   // tabs: --ids prints bare tab ids, one per line (active tab first), for $(...) capture.

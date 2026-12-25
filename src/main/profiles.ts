@@ -966,7 +966,7 @@ export class ProfileManager {
       const failedUrl = this.errorRetryUrl.get(tabId)
       let state: string
       if (failedUrl) state = `the tab shows Mira's error page: the load of ${failedUrl} failed (host unreachable or refused)`
-      else if (wc.isLoading()) state = `the page is still loading (${wc.getURL()}): the host may be unreachable, check the network path and \`curl -m 5\` it`
+      else if (wc.isLoading()) state = `the page is still loading (${wc.getURL() || 'no URL committed yet'}): wait with \`mira wait --tab ${tabId} --selector <element> --timeout 30000\` then retry; if it never loads, \`mira reload --tab ${tabId}\`, and check the host with \`curl -m 5\``
       else state = 'exec is capped at 5 s even when the page is loaded. Waiting for the page: `mira wait --selector/--text --timeout <ms>` then a synchronous exec. Slow fetch chain: end it with `.then(r => window.__r = r); "started"` (no top-level await), then poll `mira exec window.__r`. The timed-out script keeps running: check the page before retrying a write'
       throw new Error(`${message}; ${state}`)
     }

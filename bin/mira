@@ -86,6 +86,7 @@
 //                                   (--full: the whole document, not just the viewport)
 //   mira nav <url> [--new-tab|-n]   navigate the pinned/active tab in place (--new-tab: open a fresh tab instead)
 //   mira open <url> [--background|-b]  open <url> in a NEW tab, leaving the current tab untouched
+//                                   (--bare: print the new tab id alone instead of the JSON line)
 //                                   With SEVERAL profiles open and no --tab/$MIRA_TAB, both refuse
 //                                   to guess a window: pass --window <id> or --profile <id-prefix>.
 //                                   (--background: load it hidden — the window does not switch to it)
@@ -1020,11 +1021,13 @@ async function main() {
       // window: the new tab opens beside it, wherever it sits in the list (often at
       // the bottom). A plain new tab belongs at the head, like Cmd+T, so move it there.
       const pinned = Boolean(tabId)
+      // --bare: the tab id alone, for $(mira open <url> -b --bare).
+      const output = { json, pretty: flags.bare === true ? (r) => r.id : undefined }
       const req = buildNav(url, await navTargetTab(), {
         newTab: true,
         background: background(flags)
       })
-      if (pinned || !req.params.tabId) return send(req, { json })
+      if (pinned || !req.params.tabId) return send(req, output)
       const res = await call(req, socketPath, timeoutMs).catch((e) => die(e.message, 2))
       if (res.ok && res.id) {
         const top = await call(
@@ -1039,7 +1042,7 @@ async function main() {
           process.stderr.write(`mira: tab opened but not moved to the top: ${top.error}${hint}\n`)
         }
       }
-      return report(res, { json })
+      return report(res, output)
     }
 
     case 'focus': {

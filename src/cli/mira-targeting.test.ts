@@ -35,15 +35,16 @@ it.each(['current', 'legacy', 'ignoresTabId', 'wrongWindow'])(
     try {
       const run = promisify(execFile)(
         process.execPath,
-        ['bin/mira', 'open', 'https://example.test/', '-b', '--window', 'fake-window'],
+        ['bin/mira', 'open', 'https://example.test/', '-b', '--bare', '--window', 'fake-window'],
         { env: { MIRA_SOCKET: socket }, timeout: 3000 }
       )
       if (build === 'wrongWindow' || build === 'ignoresTabId') {
         await expect(run).rejects.toMatchObject({ code: 2 })
         expect(fake.tabState().tabs).toHaveLength(1)
       } else {
-        await run
-        expect(fake.tabState().tabs.map((t) => t.id)).toEqual(['tab-1', 'tab-2'])
+        // --bare: the new tab id alone, ready for $(...)
+        expect((await run).stdout).toBe('tab-2\n')
+        expect(fake.tabState().tabs.map((t) => t.id)).toEqual(['tab-2', 'tab-1']) // unpinned open moves to top
         expect(fake.tabState().activeId).toBe('tab-1')
       }
       expect(commands).not.toContain('close-tab')
