@@ -14,7 +14,9 @@ const base: PageContext = {
   canGoBack: false,
   canGoForward: false,
   mediaType: 'none',
-  srcURL: ''
+  srcURL: '',
+  misspelledWord: '',
+  dictionarySuggestions: []
 }
 
 describe('buildPageMenu', () => {
@@ -27,6 +29,27 @@ describe('buildPageMenu', () => {
       { type: 'separator' },
       { type: 'inspect-element', label: 'Inspect Element' }
     ])
+  })
+
+  it('puts spelling suggestions first, in order, on a misspelled word', () => {
+    const items = buildPageMenu({
+      ...base,
+      isEditable: true,
+      misspelledWord: 'helo',
+      dictionarySuggestions: ['hello', 'help']
+    })
+    expect(items.slice(0, 4)).toEqual([
+      { type: 'spelling', replacement: 'hello', label: 'hello' },
+      { type: 'spelling', replacement: 'help', label: 'help' },
+      { type: 'separator' },
+      { type: 'command', command: 'back', label: 'Back', enabled: false }
+    ])
+  })
+
+  it('shows a greyed placeholder on a misspelled word with no suggestion', () => {
+    const items = buildPageMenu({ ...base, isEditable: true, misspelledWord: 'xqzt' })
+    expect(items[0]).toEqual({ type: 'disabled', label: 'No Spelling Suggestions' })
+    expect(items[1]).toEqual({ type: 'separator' })
   })
 
   it('always ends with an "Inspect Element" item', () => {

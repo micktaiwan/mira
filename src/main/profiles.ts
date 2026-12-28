@@ -367,6 +367,7 @@ import {
 import { SessionWindowRegistry, firstUserWindow, sessionWindowProfile } from './session-windows'
 import { TabUpdates } from './tab-updates'
 import { SidebarRows } from './sidebar-rows'
+import { applyPageSleep, CoveredSleep } from './covered-sleep'
 import { inputReadiness, underlaysSurvive, viewShown } from './input-underlay'
 import { locationAuthStatus, requestLocationAuthorization } from './mac-location'
 import { extractionScript, type SkillSource } from './skills'
@@ -540,6 +541,8 @@ interface ProfileWindow {
   /** The active tab the underlays were made under. When the active tab changes,
    * layout drops every underlay (underlaysSurvive). */
   underlayActiveId: string | null
+  /** Stops this window's pages from painting while nothing of it can be seen. */
+  coverSleep: CoveredSleep
   /** Which surface of this window last held the keyboard: its chrome (address
    * bar, palette, settings) or the active tab's page. Fed by the 'focus' event of
    * each webContents, and re-applied when the window itself is focused — Electron
@@ -958,6 +961,7 @@ export class ProfileManager {
    * loading (unreachable host) or sitting on Mira's error page is the usual
    * reason an exec never settles, and a bare "timed out" hides it. */
   private async evalWithLoadDiagnosis(tabId: string, wc: WebContents, code: string): Promise<unknown> {
+    this.wakeForScript(tabId)
     try {
       return await evalInWebContents(wc, code)
     } catch (error) {
@@ -2228,6 +2232,13 @@ export class ProfileManager {
       closeArmedId: null,
       inputUnderlay: new Set(),
       underlayActiveId: null,
+      coverSleep: new CoveredSleep({
+        audible: () =>
+          [...profileWindow.views.keys()].some(
+            (id) => this.liveContents(profileWindow, id)?.isCurrentlyAudible() === true
+          ),
+        apply: () => this.layout(profileWindow)
+      }),
       focusTarget: 'page',
       closedTabs: [],
       mru: emptyMru(),
@@ -2278,6 +2289,11 @@ export class ProfileManager {
     // move — especially of a maximized window, whose close-time getNormalBounds
     // is a stale rectangle on the OLD display — was lost across sessions.
     window.on('moved', () => this.saveSession(profileWindow))
+    // On macOS these two also fire when the window becomes fully covered, and
+    // when any part of it shows again (covered-sleep.ts).
+    window.on('hide', () => profileWindow.coverSleep.cover())
+    window.on('show', () => profileWindow.coverSleep.uncover())
+    window.on('closed', () => profileWindow.coverSleep.dispose())
     // A window born of a scripted command must not take the keyboard NOR cover
     // what the user is looking at (foreground-policy.ts): it is ordered in below
     // the frontmost window, showInactive being only the fallback (window-order.ts).
@@ -2658,7 +2674,8 @@ export class ProfileManager {
       // stopped being enough (Electron 44, measured 2026-10-02).
       // Electron then sets `disable_hidden_` on the tab's RenderWidgetHost
       // (electron_api_web_contents.cc, HandleNewRenderFrame, 41-x-y), so the
-      // renderer keeps running and taking input. The page still REPORTS
+      // renderer keeps running and taking input. Mira lifts it itself once a
+      // covered window has been left alone (covered-sleep.ts). The page still REPORTS
       // `document.visibilityState === 'hidden'` when the window is covered: the
       // docs promise otherwise, but not for a WebContentsView
       // (electron/electron#44590). Measured 2026-09-10: 4 real keystrokes typed
@@ -2678,6 +2695,8 @@ export class ProfileManager {
 
     this.wireView(pw, tab.id, view.webContents)
     this.trackWaking(tab.id, view.webContents)
+    // A page loading in a covered window loads at full speed.
+    pw.coverSleep.touch()
     // Start the continuous media capture on this tab's own CDP debugger (stealth
     // already attached one at web-contents-created). Feeds the per-tab buffer the
     // media gallery reads. Metadata only — no bodies held.
@@ -3898,6 +3917,20 @@ export class ProfileManager {
     timer = setTimeout(done, WAKING_MAX_MS)
   }
 
+  /** Show or hide a tab's view, taking the window's sleep into account. A view
+   * whose webContents is already gone has nothing to put to sleep (liveContents). */
+  private showView(view: WebContentsView, shown: boolean, asleep: boolean): void {
+    const wc = view.webContents as WebContents | undefined
+    if (!wc || wc.isDestroyed()) view.setVisible(shown)
+    else applyPageSleep(view, shown, asleep)
+  }
+
+  /** A script is about to use this tab: if its window is covered, its pages are
+   * woken and stay awake for a while (covered-sleep.ts). */
+  private wakeForScript(tabId: string): void {
+    this.ownerOf(tabId)?.coverSleep.touch()
+  }
+
   private layout(pw: ProfileWindow, geometryOnly = false): void {
     if (pw.window.isDestroyed()) return
     // Underlays belong to the active tab they were made under: a tab switch
@@ -3961,7 +3994,7 @@ export class ProfileManager {
         waking: this.wakingTabs.has(id),
         committed: this.committedTabs.has(id)
       })
-      if (!geometryOnly) view.setVisible(shown)
+      if (!geometryOnly) this.showView(view, shown, pw.coverSleep.asleep)
       // An underlaid tab keeps the plain page bounds: it sits under the active
       // view, live for scripted input, and its own DevTools stays hidden.
       if (shown && !active) view.setBounds(bounds)
@@ -5094,10 +5127,11 @@ export class ProfileManager {
         activeHasView: !!view && this.activeCanCoverUnderlay(pw),
         overlayOpen
       })
-      let switched = false
+      // A covered window may have been asleep a moment ago: wait for a frame too.
+      let switched = pw.coverSleep.covered
       if (readiness === 'underlay' && view) {
-        switched = !pw.inputUnderlay.has(id)
-        if (switched) {
+        if (!pw.inputUnderlay.has(id)) {
+          switched = true
           pw.inputUnderlay.add(id)
           pw.underlayActiveId = pw.state.activeId
           // Bottom of the z-order: every other view stays above it.
@@ -5310,7 +5344,10 @@ export class ProfileManager {
       for (const pw of this.openById.values()) {
         if (pw.window.isDestroyed()) continue
         const view = pw.views.get(tabId)
-        if (view) return view.webContents
+        if (view) {
+          this.wakeForScript(tabId)
+          return view.webContents
+        }
         if (tabId === pw.settingsTabId) throw new Error('not a web page (Settings tab)')
         if (pw.state.tabs.some((t) => t.id === tabId)) throw new Error(`tab is asleep: ${tabId} (wake it first, without raising the window: mira reload --tab ${tabId})`)
       }
@@ -5321,6 +5358,7 @@ export class ProfileManager {
     if (!activeId || activeId === target.settingsTabId) throw new Error('no active web page')
     const view = target.views.get(activeId)
     if (!view) throw new Error('no active tab')
+    this.wakeForScript(activeId)
     return view.webContents
   }
 
@@ -5359,6 +5397,7 @@ export class ProfileManager {
       if (view) {
         const blocked = this.proxyBlock(pw.id, url)
         if (blocked) throw new Error(blocked)
+        this.wakeForScript(tabId)
         // A load that aborts (a redirect, a cancelled navigation) rejects; log it
         // rather than leaving an unhandled rejection behind.
         view.webContents.loadURL(url).catch((error) => {
@@ -5394,6 +5433,7 @@ export class ProfileManager {
       if (pw.window.isDestroyed()) continue
       const view = pw.views.get(tabId)
       if (view) {
+        this.wakeForScript(tabId)
         const shown = view.webContents.getURL()
         const intended = isBlockedPageUrl(shown)
           ? (this.proxyBlockedUrl.get(tabId) ?? blockedPageIntendedUrl(shown) ?? undefined)
@@ -5974,7 +6014,9 @@ export class ProfileManager {
         canGoBack: wc.navigationHistory.canGoBack(),
         canGoForward: wc.navigationHistory.canGoForward(),
         mediaType,
-        srcURL
+        srcURL,
+        misspelledWord: params.misspelledWord,
+        dictionarySuggestions: params.dictionarySuggestions
       })
       const template: MenuItemConstructorOptions[] = items.map((item) => {
         if (item.type === 'separator') return { type: 'separator' }
@@ -5984,6 +6026,10 @@ export class ProfileManager {
           // that was right-clicked, so its Copy could copy nothing.
           return { label: item.label, click: () => wc[item.role]() }
         }
+        if (item.type === 'spelling') {
+          return { label: item.label, click: () => wc.replaceMisspelling(item.replacement) }
+        }
+        if (item.type === 'disabled') return { label: item.label, enabled: false }
         if (item.type === 'download-stream') {
           // Resolve the precise permalink at the click point, then hand it to
           // yt-dlp via the registry (elementFromPoint runs in the tab, not here).
@@ -7006,7 +7052,7 @@ export class ProfileManager {
   }
 
   /** Context bound to the focused window (external socket/MCP). Falls back to
-   * any open window so a request still lands somewhere sensible. Origin
+   * the last focused one, then any open window, so a request still lands somewhere sensible. Origin
    * 'external': the user is working in another app, so nothing here may pull Mira
    * in front of them (foreground-policy.ts). */
   contextForFocused(): CommandContext {
@@ -7014,8 +7060,17 @@ export class ProfileManager {
   }
 
   private focusedOrFirst(): ProfileWindow | null {
+    // While Mira is in the background nothing is focused: the window the user
+    // means is the last one they used, not the first one opened. An agent's
+    // session window is only a last resort, it is never the user's.
+    const lastFocused = this.lastFocusedWindowId
+      ? this.openById.get(this.lastFocusedWindowId)
+      : undefined
     return (
       this.findByWindow(BrowserWindow.getFocusedWindow()) ??
+      firstUserWindow([lastFocused, ...this.openById.values()], (windowId) =>
+        this.sessionWindowRegistry.owns(windowId)
+      ) ??
       this.openById.values().next().value ??
       null
     )
@@ -8015,6 +8070,8 @@ export class ProfileManager {
           dir: join(this.deps.userDataDir, 'screenshots'),
           at: new Date()
         })
+        // A page woken from a covered window must paint before its pixels are read.
+        if (this.ownerByWebContents(wc)?.coverSleep.covered) await this.waitForFrame(wc)
         const shot = await this.captureTabPng(wc, req.fullPage)
         await mkdir(dirname(path), { recursive: true })
         await writeFile(path, shot.png)

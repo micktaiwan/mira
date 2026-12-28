@@ -20,6 +20,9 @@ export const CHROMIUM_SWITCHES: readonly ChromiumSwitch[] = [
   // pointerdown / keydown reached the page, `visibilityState` was `hidden` and
   // requestAnimationFrame never fired; with it, the click and the key landed
   // (`isTrusted: true`), the page read `visible` and frames painted.
+  //
+  // The cost: nothing stops a covered page from painting any more. Mira does that
+  // itself, and wakes the page for a script: covered-sleep.ts.
   { name: 'disable-backgrounding-occluded-windows' }
 ]
 

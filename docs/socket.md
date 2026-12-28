@@ -97,6 +97,13 @@ under. A covered window stays fully drivable: measured 2026-09-26, a page edited
 and captured with `screenshot` while another window covered it came out with the
 edit, and `requestAnimationFrame` still fired.
 
+A covered window (or a minimized one, or one on another Space) puts its pages to
+sleep after 30 s without a command: no frame painted, timers slowed to one per
+second, `document.visibilityState` reads `hidden`. Any command that reaches one
+of its tabs (`exec-js`, `click`, `press-key`, `screenshot`, `navigate`, `reload`…)
+wakes the window first, and the 30 s start again. A page playing sound never
+sleeps. The rule lives in `src/main/covered-sleep.ts`.
+
 The same commands issued from Mira's own UI (a click, Cmd+T, a menu item) behave
 as they always did — the user is already looking at Mira there. The rule and its
 one knob live in `src/main/foreground-policy.ts`; the origin is decided by which

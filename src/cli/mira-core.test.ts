@@ -41,6 +41,7 @@ import {
   isJsonText,
   profileWindow,
   userWindowForOpen,
+  reusedWindowNote,
   typePlan
   // @ts-expect-error — plain-ESM sibling module, no .d.ts (the CLI ships without a build)
 } from './mira-core.mjs'
@@ -993,6 +994,14 @@ describe('userWindowForOpen — open/nav reuse the user window of an open profil
       { windowId: 'b', profileId: 'perso', focused: true }
     ]
     expect(userWindowForOpen(torn, 'perso')).toBe('b')
+  })
+})
+
+describe('reusedWindowNote — the tab id stays the only uuid of `mira open ... 2>&1`', () => {
+  it('shortens the window id', () => {
+    const note = reusedWindowNote('16b1095d-65e8-4eef-be26-2d8142f6c3b9')
+    expect(note).toContain('16b1095d')
+    expect(note).not.toMatch(/[0-9a-f]{8}-[0-9a-f-]{27}/)
   })
 })
 

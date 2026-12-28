@@ -133,6 +133,7 @@ import {
   matchProfileId,
   profileWindow,
   userWindowForOpen,
+  reusedWindowNote,
   pickTabByUrl,
   buildExec,
   execOutBody,
@@ -510,9 +511,7 @@ async function main() {
     if (userWin) {
       flags.window = userWin
       agentSession = null
-      process.stderr.write(
-        `mira: profile already open — new tab goes into its window ${userWin}; act on it with --tab <id>\n`
-      )
+      process.stderr.write(`${reusedWindowNote(userWin)}\n`)
     }
   }
 

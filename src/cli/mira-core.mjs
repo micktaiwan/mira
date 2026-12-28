@@ -386,6 +386,17 @@ export function userWindowForOpen(windows, profileId, sessionWindowId = null) {
 }
 
 /**
+ * The stderr note of a reused window. It never carries the full window id: a
+ * caller merging 2>&1 and grepping the first uuid would take it for the tab id. Pure.
+ *
+ * @param {string} windowId
+ * @returns {string}
+ */
+export function reusedWindowNote(windowId) {
+  return `mira: profile already open — new tab goes into its window ${windowId.slice(0, 8)}…; act on it with --tab <id> (the "id" on stdout, or --bare)`
+}
+
+/**
  * Find the single tab whose URL contains `needle`. Returns the match, or a
  * typed error so the caller can fail loudly on 0 or >1 (never guess).
  *

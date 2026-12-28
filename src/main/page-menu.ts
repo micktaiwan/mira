@@ -28,6 +28,10 @@ export interface PageContext {
   /** The media element's source URL, or '' when none. A `blob:` (or empty) video
    * src means a streamed video with no downloadable file — it needs yt-dlp. */
   srcURL: string
+  /** The misspelled word under the cursor, or '' when there is none. */
+  misspelledWord: string
+  /** The spellchecker's replacements for `misspelledWord`, best first. */
+  dictionarySuggestions: string[]
 }
 
 /** One entry of the resolved menu. `command` routes through the registry;
@@ -51,12 +55,28 @@ export type PageMenuItem =
   // only the popup has, so like `download-stream` this pure function just emits
   // the intent and the popup resolves it against the live webContents.
   | { type: 'inspect-element'; label: string }
+  // Replace the misspelled word under the cursor. Like a `role`, it edits the
+  // right-clicked view itself, so the popup runs it there.
+  | { type: 'spelling'; replacement: string; label: string }
+  // Greyed, inert entry (a misspelled word with no suggestion).
+  | { type: 'disabled'; label: string }
 
-/** Decide the menu for a right-click. Always offers navigation (back / forward /
- * reload); adds a link group when on a link, and a clipboard group when in an
+/** The spelling group for a misspelled word: one entry per suggestion, or a
+ * greyed placeholder when the dictionary has none. Empty off a misspelling. */
+function buildSpellingItems(word: string, suggestions: string[]): PageMenuItem[] {
+  if (!word) return []
+  if (suggestions.length === 0) return [{ type: 'disabled', label: 'No Spelling Suggestions' }]
+  return suggestions.map((s) => ({ type: 'spelling', replacement: s, label: s }))
+}
+
+/** Decide the menu for a right-click. Spelling suggestions come first when on a
+ * misspelled word. Always offers navigation (back / forward / reload); adds a link group when on a link, and a clipboard group when in an
  * editable field or over a text selection. Groups are separated by dividers. */
 export function buildPageMenu(ctx: PageContext): PageMenuItem[] {
+  const spelling = buildSpellingItems(ctx.misspelledWord, ctx.dictionarySuggestions)
   const items: PageMenuItem[] = [
+    ...spelling,
+    ...(spelling.length > 0 ? [{ type: 'separator' } as const] : []),
     { type: 'command', command: 'back', label: 'Back', enabled: ctx.canGoBack },
     { type: 'command', command: 'forward', label: 'Forward', enabled: ctx.canGoForward },
     { type: 'command', command: 'reload', label: 'Reload', enabled: true }

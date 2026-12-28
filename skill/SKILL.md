@@ -429,8 +429,8 @@ other identity's cookies, session and history.
 
 **It does not sort itself out, and the trap is silent.** A socket command without a `profileId`
 targets the **focused** window — and when Claude drives from a terminal, **no Mira window has
-focus**: `getFocusedWindow()` returns `null` and Mira falls back to **the first open window**,
-which is not necessarily the right one (`docs/socket.md`, § Targeting).
+focus**: `getFocusedWindow()` returns `null` and Mira falls back to **the last window the user
+focused** (builds before 2026-12-28: the first open window), which is not necessarily the right one (`docs/socket.md`, § Targeting).
 
 **The CLI refuses to guess.** When several profiles have an open window and no target is named,
 `mira nav` and `mira open` exit with an error listing the windows and their labels, instead of
