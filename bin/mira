@@ -441,7 +441,10 @@ function report(res, { json, pretty } = {}) {
   if (!res.ok && /capture came back empty|Unable to capture screenshot|UnknownVizError/.test(String(res.error ?? ''))) {
     // A tab that is not the active one of its window (every `open -b` tab) has no layout: it cannot be captured,
     // and `snap` / `wait --text` see an empty page. Say what to do.
-    process.stderr.write('hint: this tab is probably not the active one of its window (a `-b` tab has no layout). Run `mira call activate-tab --params \'{"id":"<tab>"}\'` on a tab of your own session window, then retry shot / snap / wait.\n')
+    process.stderr.write('hint: this tab is probably not the active one of its window (a `-b` tab has no layout). In your own session window, run `mira call activate-tab --params \'{"id":"<tab>"}\'` and retry. In the user\'s window, do not activate it: close it and `mira open` the page with --profile <a profile that has no window open>, which gives you your own session window.\n')
+  }
+  if (!res.ok && /refusing to guess a profile for this session's window/.test(String(res.error ?? ''))) {
+    process.stderr.write('hint: do not just take the first id (`default` is a real profile, and an open one puts your tab in the user\'s window). To capture or test a page without touching their windows, name a profile that has no window open (`mira profiles`).\n')
   }
   stream.write(text + '\n', () => process.exit(res.ok ? 0 : 1))
 }
@@ -511,7 +514,7 @@ async function main() {
     if (userWin) {
       flags.window = userWin
       agentSession = null
-      process.stderr.write(`${reusedWindowNote(userWin)}\n`)
+      process.stderr.write(`${reusedWindowNote(userWin, Boolean(flags.background))}\n`)
     }
   }
 

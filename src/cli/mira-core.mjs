@@ -392,8 +392,10 @@ export function userWindowForOpen(windows, profileId, sessionWindowId = null) {
  * @param {string} windowId
  * @returns {string}
  */
-export function reusedWindowNote(windowId) {
-  return `mira: profile already open — new tab goes into its window ${windowId.slice(0, 8)}…; act on it with --tab <id> (the "id" on stdout, or --bare)`
+export function reusedWindowNote(windowId, background = false) {
+  const note = `mira: profile already open — new tab goes into its window ${windowId.slice(0, 8)}…; act on it with --tab <id> (the "id" on stdout, or --bare)`
+  if (!background) return note
+  return `${note}\nmira: that is the user's window, where a -b tab has no layout (shot/click come back empty). To capture or click a page, open it with --profile <a profile that has no window open> instead: you get your own session window`
 }
 
 /**

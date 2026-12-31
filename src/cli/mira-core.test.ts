@@ -1003,6 +1003,11 @@ describe('reusedWindowNote — the tab id stays the only uuid of `mira open ... 
     expect(note).toContain('16b1095d')
     expect(note).not.toMatch(/[0-9a-f]{8}-[0-9a-f-]{27}/)
   })
+
+  it('warns that a background tab in a user window has no layout', () => {
+    expect(reusedWindowNote('16b1095d', true)).toContain('no layout')
+    expect(reusedWindowNote('16b1095d')).not.toContain('no layout')
+  })
 })
 
 describe('typePlan — by ref, or into the focused element', () => {
