@@ -8106,6 +8106,10 @@ export class ProfileManager {
       },
       getSkillPane: () => (target ? target.skillPane : closedSkillPane()),
       writeClipboard: (text: string) => clipboard.writeText(text),
+      addToDictionary: (word: string) => {
+        if (!target) throw new Error('no open window')
+        return this.sessionFor(target.id).addWordToSpellCheckerDictionary(word)
+      },
       setTerminalRect: (rect: TerminalRect | null) => {
         if (!target) return
         target.kovaRect = rect

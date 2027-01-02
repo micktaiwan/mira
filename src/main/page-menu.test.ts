@@ -38,9 +38,17 @@ describe('buildPageMenu', () => {
       misspelledWord: 'helo',
       dictionarySuggestions: ['hello', 'help']
     })
-    expect(items.slice(0, 4)).toEqual([
+    expect(items.slice(0, 6)).toEqual([
       { type: 'spelling', replacement: 'hello', label: 'hello' },
       { type: 'spelling', replacement: 'help', label: 'help' },
+      { type: 'separator' },
+      {
+        type: 'command',
+        command: 'add-to-dictionary',
+        params: { word: 'helo' },
+        label: 'Add to Dictionary',
+        enabled: true
+      },
       { type: 'separator' },
       { type: 'command', command: 'back', label: 'Back', enabled: false }
     ])
@@ -49,7 +57,7 @@ describe('buildPageMenu', () => {
   it('shows a greyed placeholder on a misspelled word with no suggestion', () => {
     const items = buildPageMenu({ ...base, isEditable: true, misspelledWord: 'xqzt' })
     expect(items[0]).toEqual({ type: 'disabled', label: 'No Spelling Suggestions' })
-    expect(items[1]).toEqual({ type: 'separator' })
+    expect(items[2]).toMatchObject({ command: 'add-to-dictionary', params: { word: 'xqzt' } })
   })
 
   it('always ends with an "Inspect Element" item', () => {

@@ -14,6 +14,7 @@ import type { BookmarkContext } from './bookmarks'
 import type { CardsContext } from './cards'
 import type { ConsoleContext } from './console'
 import type { CookieContext } from './cookies'
+import type { SpellingContext } from './spelling'
 import type { DevtoolsContext } from './devtools'
 import type { DiskContext } from './disk'
 import type { DownloadsContext } from './downloads'
@@ -101,6 +102,7 @@ export type CommandContext = AppContext &
   SkillsContext &
   SnapshotContext &
   SpacesContext &
+  SpellingContext &
   StatusContext &
   TabDetachContext &
   TabFoldersContext &

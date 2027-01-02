@@ -261,6 +261,8 @@ export interface FakeContext {
   skillPaneStates: SkillPaneState[]
   /** Text written to the clipboard via writeClipboard (copy-chat spy). */
   clipboardWrites: string[]
+  /** Words added via addToDictionary (add-to-dictionary spy). */
+  dictionaryWords: string[]
   /** Text handed to typeInTerminal while the terminal mode is on (spy). */
   terminalTyped: string[]
   /** Rects passed to setTerminalRect (set-terminal-rect spy). */
@@ -371,6 +373,7 @@ export function makeContext(
   const screenshots: ScreenshotRequest[] = []
   const skillPaneStates: SkillPaneState[] = []
   const clipboardWrites: string[] = []
+  const dictionaryWords: string[] = []
   const toasts: string[] = []
   const focusCalls: Array<string | undefined> = []
   const quitCalls: boolean[] = []
@@ -967,6 +970,10 @@ export function makeContext(
     getSkillPane: () => state.skillPane,
     writeClipboard: (text: string) => {
       clipboardWrites.push(text)
+    },
+    addToDictionary: (word: string) => {
+      dictionaryWords.push(word)
+      return true
     },
     setTerminalRect: (rect: TerminalRect | null) => {
       terminalRects.push(rect)
@@ -2475,6 +2482,7 @@ export function makeContext(
     screenshots,
     skillPaneStates,
     clipboardWrites,
+    dictionaryWords,
     terminalTyped,
     terminalRects,
     setTerminal: (input: { session: boolean; focused?: boolean }) => {

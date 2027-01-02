@@ -19,6 +19,7 @@ import { audioCommands } from './audio'
 import { audioHistoryCommands } from './audio-history'
 import { bookmarksCommands } from './bookmarks'
 import { clipboardCommands } from './clipboard'
+import { spellingCommands } from './spelling'
 import { cardsCommands } from './cards'
 import { consoleCommands } from './console'
 import { cookieCommands } from './cookies'
@@ -236,6 +237,7 @@ export function createCommandRegistry(): CommandRegistry {
     ...bookmarksCommands,
     ...cardsCommands,
     ...clipboardCommands,
+    ...spellingCommands,
     ...formMemoryCommands,
     ...consoleCommands,
     ...cookieCommands,

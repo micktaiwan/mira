@@ -61,17 +61,32 @@ export type PageMenuItem =
   // Greyed, inert entry (a misspelled word with no suggestion).
   | { type: 'disabled'; label: string }
 
-/** The spelling group for a misspelled word: one entry per suggestion, or a
- * greyed placeholder when the dictionary has none. Empty off a misspelling. */
+/** The spelling group for a misspelled word: one entry per suggestion (or a
+ * greyed placeholder when the dictionary has none), then "Add to Dictionary".
+ * Empty off a misspelling. */
 function buildSpellingItems(word: string, suggestions: string[]): PageMenuItem[] {
   if (!word) return []
-  if (suggestions.length === 0) return [{ type: 'disabled', label: 'No Spelling Suggestions' }]
-  return suggestions.map((s) => ({ type: 'spelling', replacement: s, label: s }))
+  const fixes: PageMenuItem[] =
+    suggestions.length > 0
+      ? suggestions.map((s) => ({ type: 'spelling', replacement: s, label: s }))
+      : [{ type: 'disabled', label: 'No Spelling Suggestions' }]
+  return [
+    ...fixes,
+    { type: 'separator' },
+    {
+      type: 'command',
+      command: 'add-to-dictionary',
+      params: { word },
+      label: 'Add to Dictionary',
+      enabled: true
+    }
+  ]
 }
 
 /** Decide the menu for a right-click. Spelling suggestions come first when on a
- * misspelled word. Always offers navigation (back / forward / reload); adds a link group when on a link, and a clipboard group when in an
- * editable field or over a text selection. Groups are separated by dividers. */
+ * misspelled word. Always offers navigation (back / forward / reload); adds a
+ * link group when on a link, and a clipboard group when in an editable field or
+ * over a text selection. Groups are separated by dividers. */
 export function buildPageMenu(ctx: PageContext): PageMenuItem[] {
   const spelling = buildSpellingItems(ctx.misspelledWord, ctx.dictionarySuggestions)
   const items: PageMenuItem[] = [

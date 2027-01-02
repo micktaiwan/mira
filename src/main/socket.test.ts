@@ -413,6 +413,7 @@ function setup(): {
     closeSkillPane: () => {},
     getSkillPane: () => ({ open: false, title: '', status: 'idle' as const, messages: [] }),
     writeClipboard: () => {},
+    addToDictionary: () => true,
     setTerminalRect: () => {},
     terminalFocused: () => false,
     endTerminalSession: () => false,
